@@ -1,8 +1,9 @@
 name: CI
 
+# Pipeline: unit tests -> build -> component tests -> publish image
 on:
   push:
-    branches: [main]
+    branches: [main, 'feature/**']
   pull_request:
   workflow_dispatch:
 
@@ -13,37 +14,138 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
+env:
+  MAVEN_ARGS: -B -ntp
 
-      - uses: actions/setup-java@v4
+jobs:
+  # 1. Fast feedback: no Docker, no database. Includes the @WebMvcTest slice tests.
+  unit-tests:
+    name: 1. Unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
           cache: maven
+      - name: Run unit tests
+        run: ./mvnw $MAVEN_ARGS test
+      - name: Upload unit test results and coverage data
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: unit-test-results
+          path: |
+            target/surefire-reports
+            target/jacoco.exec
+          if-no-files-found: ignore
 
-      # Testcontainers starts a real PostgreSQL and Redis; Docker is preinstalled on ubuntu-latest.
-      - name: Build and test
-        run: ./mvnw -B -ntp verify
+  # 2. Build the deployable jar once; later jobs reuse it.
+  build:
+    name: 2. Build
+    needs: unit-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Package (tests already ran)
+        run: ./mvnw $MAVEN_ARGS package -DskipUnitTests -DskipComponentTests
+      - name: Upload jar
+        uses: actions/upload-artifact@v5
+        with:
+          name: app-jar
+          path: target/service-scheduler-*.jar
+          if-no-files-found: error
 
+  # 3. Component tests: the real application against real PostgreSQL and Redis (Testcontainers).
+  component-tests:
+    name: 3. Component tests
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      # Bring the unit-test coverage data so the final report covers both test levels.
+      - name: Download unit-test coverage data
+        uses: actions/download-artifact@v5
+        with:
+          name: unit-test-results
+          path: target
+      - name: Run component tests
+        run: ./mvnw $MAVEN_ARGS verify -DskipUnitTests
       - name: Coverage summary
         if: always()
         run: |
           if [ -f target/site/jacoco/jacoco.csv ]; then
-            awk -F, 'NR>1 {m+=$8; c+=$9} END {printf "Line coverage: %.1f%% (%d of %d lines)\n", 100*c/(m+c), c, m+c}' \
+            awk -F, 'NR>1 {m+=$8; c+=$9} END {printf "### Coverage (unit + component)\nLine coverage: **%.1f%%** (%d of %d lines)\n", 100*c/(m+c), c, m+c}' \
               target/site/jacoco/jacoco.csv | tee -a "$GITHUB_STEP_SUMMARY"
           fi
-
-      - name: Upload test and coverage reports
+      - name: Upload component test results and coverage report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
-          name: reports
+          name: component-test-results
           path: |
-            target/surefire-reports
+            target/failsafe-reports
             target/site/jacoco
           if-no-files-found: ignore
+
+  # 4. Publish the image to GitHub Container Registry (not for pull requests).
+  publish-image:
+    name: 4. Publish image
+    needs: component-tests
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: Download jar
+        uses: actions/download-artifact@v5
+        with:
+          name: app-jar
+          path: target
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image tags and labels
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=sha,format=short
+            type=ref,event=branch
+            type=raw,value=latest,enable={{is_default_branch}}
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Summary
+        run: |
+          echo "### Published image" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "${{ steps.meta.outputs.tags }}" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
