@@ -8,7 +8,7 @@
 - [D3 – Primary store: PostgreSQL](#d3--primary-store-postgresql)
 - [D4 – How to prevent double booking](#d4--how-to-prevent-double-booking)
 - [D5 – Cache: Redis (availability reads only)](#d5--cache-redis-availability-reads-only)
-- [D6 – Data access: JdbcClient for read models, Spring Data JPA for aggregates](#d6--data-access-jdbcclient-for-read-models-spring-data-jpa-for-aggregates)
+- [D6 – Data access: ORM (Spring Data JPA / Hibernate) for persistence, records for models and responses](#d6--data-access-orm-spring-data-jpa--hibernate-for-persistence-records-for-models-and-responses)
 - [D7 – Schema migrations: Flyway](#d7--schema-migrations-flyway)
 - [D8 – API style: REST + OpenAPI (springdoc)](#d8--api-style-rest--openapi-springdoc)
 - [D9 – Testing: JUnit 5, Mockito, Testcontainers (real PostgreSQL)](#d9--testing-junit-5-mockito-testcontainers-real-postgresql)
@@ -66,12 +66,23 @@ Status: **draft for review**.
 - **Trade-offs:** extra infrastructure and failure mode, eventual consistency (a slot may be shown free for up to the TTL), invalidation complexity.
 - **Revisit when:** measurements show PostgreSQL already meets the latency target. I will benchmark with and without the cache and keep Redis only if the numbers justify it *(proposed)*.
 
-## D6 – Data access: `JdbcClient` for read models, Spring Data JPA for aggregates
+## D6 – Data access: ORM (Spring Data JPA / Hibernate) for persistence, records for models and responses
 
-- **Alternatives:** JPA everywhere, jOOQ, plain `JdbcTemplate`/JDBC, MyBatis.
-- **Why:** the read side (reference data lookups, the busy-interval query behind availability) is small, explicit SQL that returns simple records. `JdbcClient` keeps that SQL visible, avoids an entity graph and lazy-loading, and maps straight to immutable records. JPA stays for the **write side** (the `Appointment` aggregate, `@Version` for status changes), where dirty checking and optimistic locking earn their keep. Both share the same `@Transactional` boundaries because Spring exposes the JPA transaction's connection to `JdbcClient`.
-- **Trade-offs:** two data-access styles in one code base, and hand-written SQL is not refactoring-safe; the integration tests run every query against real PostgreSQL to compensate.
-- **Revisit when:** most queries become complex, where jOOQ gives type-safe SQL.
+- **Decision:** persistence uses **JPA entities** (`entity/`) with **Spring Data repositories** (`repository/`). **Records** are used only for the immutable domain/read models (`model/`) and the response DTOs (`dto/response/`). A record cannot be an entity (Hibernate needs a non-final class with a no-arg constructor), so the two kinds of class are deliberately separate.
+- **Rules that keep the layers honest:**
+  - Entities never leave the service layer. Services load entities, map them to model records through `mapper/CatalogMapper`, and return the records.
+  - Where a query only needs a few columns, the repository projects **straight into a record** with a JPQL constructor expression (`select new ...AppointmentWindow(...)`), so no entity is built for it.
+  - Associations that the code never traverses stay as plain ids (for example `AppointmentEntity.serviceBayId`). The database already enforces integrity with composite foreign keys and exclusion constraints (docs/03), and plain ids avoid accidental lazy loading.
+  - Where the aggregate really is a graph (a dealership and its weekly schedule, a technician and their qualifications) the entity maps it (`@ElementCollection`, `@ManyToMany`), loaded in one query with `join fetch`.
+  - `ddl-auto: validate`: Flyway owns the schema (D7), and Hibernate refuses to start if an entity disagrees with it.
+- **Why:** one consistent way to access data, standard and well-known tooling, dirty checking and `@Version` for the write side (cancel, booking), and the entity/record split keeps persistence concerns out of the business rules.
+- **Alternatives:** `JdbcClient` or jOOQ for reads with JPA only for writes (my first plan), plain JDBC, MyBatis.
+- **Trade-offs and what I did about them:**
+  - *N+1 queries.* An ORM can quietly turn one request into hundreds of statements. `AvailabilityQueryBudgetIT` fixes a budget (at most 7 statements) and proves the count does not grow with the data.
+  - *Mapping layer.* Entity to record mapping is extra code (`CatalogMapper`).
+  - *Hibernate surprises.* Setting `hibernate.jdbc.time_zone` made Hibernate shift `TIME` columns by the JVM's UTC offset, turning opening hours `08:00-17:00` into `15:00-00:00` on a machine in UTC+7 but not on a UTC CI server. The setting was removed, and every test JVM now runs in `Pacific/Auckland` (neither UTC nor the developer's zone) so a bug of this kind fails everywhere (`CatalogServiceIT` guards it).
+  - *Coverage.* Getters on entities that are not read yet count as uncovered lines.
+- **Revisit when:** most queries become complex reporting SQL, where jOOQ would give type-safe SQL.
 
 ## D7 – Schema migrations: Flyway
 

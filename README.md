@@ -54,7 +54,8 @@ docker run --rm -p 8080:8080 -e DB_URL=jdbc:postgresql://host.docker.internal:54
 src/main/java/com/keyloop/scheduler
   controller/     HTTP adapters
   dto/request/    request DTOs      dto/response/  response DTOs and the ApiResponse<T> envelope
-  service/        business rules    repository/    persistence and queries
+  service/        business rules    repository/    Spring Data JPA repositories
+  entity/         JPA entities      mapper/        entity -> model record conversion
   model/          domain records    exception/     error codes, exceptions, GlobalExceptionHandler
   config/         configuration     common/web/    correlation id filter
 ```
@@ -84,6 +85,8 @@ Every response uses one envelope, `{ "success", "data", "error", "meta" }` (see 
 |---|---|---|---|
 | Unit | `*Test` | `mvn test` | Pure business rules (`SlotCalculator`), services with mocked collaborators, controller + error handling through `@WebMvcTest` |
 | Component | `*IT` | `mvn verify` | The real application against real PostgreSQL and Redis (Testcontainers): HTTP in, SQL out, schema constraints, a 12-thread concurrency test |
+
+All tests run in a JVM whose time zone is `Pacific/Auckland` (set in `pom.xml`), so a bug that depends on the machine's time zone shows up everywhere, not only on one laptop.
 
 The component tests use real PostgreSQL on purpose: the "no double booking" guarantee is a PostgreSQL exclusion constraint, which an in-memory database such as H2 cannot express.
 

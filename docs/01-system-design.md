@@ -64,14 +64,16 @@ com.keyloop.scheduler
  |- dto/request/       request DTOs, bound and validated            (AvailabilityRequest)
  |- dto/response/      response DTOs and the envelope               (ApiResponse, ApiError, AvailabilityResponse, ...)
  |- service/           business rules and transactions              (AvailabilityService, SlotCalculator, ...)
- |- repository/        persistence and queries                      (CatalogRepository, AppointmentRepository, ...)
- |- model/             domain records shared by service/repository  (Dealership, Slot, AppointmentWindow, ...)
+ |- repository/        Spring Data JPA repositories                 (DealershipRepository, AppointmentRepository, ...)
+ |- entity/            JPA entities mapped to the tables            (DealershipEntity, AppointmentEntity, ...)
+ |- mapper/            entity -> model record conversion            (CatalogMapper)
+ |- model/             immutable domain / read-model records        (Dealership, Slot, AppointmentWindow, ...)
  |- exception/         ErrorCode, domain exceptions, GlobalExceptionHandler
  |- config/            typed configuration and beans                (BookingProperties, ClockConfig)
  `- common/web/        cross-cutting web infrastructure             (CorrelationIdFilter)
 ```
 
-Dependency direction: `controller -> service -> repository`; `dto` and `model` are plain data and depend on nothing above them. Controllers never touch repositories, services never touch HTTP types. Because the layers are separate packages, repositories and services must be `public`; the rule is therefore enforced by architecture tests (ArchUnit) rather than by package-private visibility.
+Dependency direction: `controller -> service -> repository`. **Entities never leave the service layer**: repositories return entities (or projection records), services map them to `model` records, and controllers and DTOs only ever see records. Records are used for models and responses; entities are used for persistence. Controllers never touch repositories, services never touch HTTP types. Because the layers are separate packages, repositories and services must be `public`; the rule is therefore enforced by architecture tests (ArchUnit) rather than by package-private visibility.
 
 ## 3. Data flow
 

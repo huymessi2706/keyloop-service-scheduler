@@ -13,6 +13,7 @@ Status: **draft for review**. The DDL here becomes Flyway migration `V1__schema.
 - [6. What the database does **not** enforce (done in the service layer)](#6-what-the-database-does-not-enforce-done-in-the-service-layer)
 - [7. Seed data (V2__seed.sql, for local runs and tests)](#7-seed-data-v2__seedsql-for-local-runs-and-tests)
 - [8. Open points for your review](#8-open-points-for-your-review)
+- [9. Entity mapping (ORM)](#9-entity-mapping-orm)
 <!-- /toc -->
 
 ## 1. Entity-relationship diagram
@@ -229,3 +230,23 @@ Two dealerships in different time zones (to exercise A5), two bay types, three s
 1. `end_at` is stored (not derived) so that a later change to a service type's duration does not rewrite history. Agree?
 2. Should cancelled appointments be kept (as now) or moved to an archive? I keep them for audit.
 3. Do you want `bay_type` at all (A4)? Removing it simplifies the model but makes bay selection less realistic.
+
+## 9. Entity mapping (ORM)
+
+Each table is mapped by a JPA entity in `entity/`. `ddl-auto: validate` makes Hibernate check every mapped column against the Flyway schema at startup.
+
+| Table | Entity | Notes |
+|---|---|---|
+| `dealership` + `dealership_working_hours` | `DealershipEntity` | Schedule mapped as `@ElementCollection` `Map<Short, WorkingHoursEmbeddable>` keyed by the ISO weekday; loaded with `join fetch` |
+| `service_type` | `ServiceTypeEntity` | `requiredBayTypeId` kept as a plain id |
+| `service_bay` | `ServiceBayEntity` | queried by id only |
+| `technician` + `technician_qualification` | `TechnicianEntity` | qualifications as `@ManyToMany` |
+| `vehicle` | `VehicleEntity` | `vin` is `CHAR(17)`, so it needs `@JdbcTypeCode(SqlTypes.CHAR)` for schema validation |
+| `appointment` | `AppointmentEntity` | foreign keys as plain ids, `status` as a string enum, `@Version` on `version` |
+
+Pitfalls found while mapping (each is covered by a test):
+
+- **`TIME` columns and time zones.** With `hibernate.jdbc.time_zone=UTC`, Hibernate shifted `TIME` values by the JVM's offset. Opening hours are wall-clock times with no zone, so the setting was removed. Test JVMs run in `Pacific/Auckland` to make such bugs visible on every machine.
+- **`SMALLINT` key.** `day_of_week` is `SMALLINT`, so the map key is a `Short`; mapping it to `Integer` fails schema validation.
+- **Constructor projections.** `select new ...AppointmentWindow(...)` maps boxed `Long` columns onto a record with primitive `long` components without trouble.
+
