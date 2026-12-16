@@ -48,6 +48,19 @@ docker run --rm -p 8080:8080 -e DB_URL=jdbc:postgresql://host.docker.internal:54
   -e REDIS_HOST=host.docker.internal ghcr.io/huymessi2706/keyloop-service-scheduler:latest
 ```
 
+## Project structure
+
+```
+src/main/java/com/keyloop/scheduler
+  controller/     HTTP adapters
+  dto/request/    request DTOs      dto/response/  response DTOs and the ApiResponse<T> envelope
+  service/        business rules    repository/    persistence and queries
+  model/          domain records    exception/     error codes, exceptions, GlobalExceptionHandler
+  config/         configuration     common/web/    correlation id filter
+```
+
+Every response uses one envelope, `{ "success", "data", "error", "meta" }` (see [docs/01-system-design.md](docs/01-system-design.md) section 5b).
+
 ## Testing strategy
 
 | Level | Naming | Runs with | What it covers |

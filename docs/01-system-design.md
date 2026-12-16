@@ -7,6 +7,7 @@ Status: **draft for review**. Items marked *(proposed)* are pending approval and
 
 - [1. Architecture diagram](#1-architecture-diagram)
 - [2. Components and responsibilities](#2-components-and-responsibilities)
+- [2b. Package structure](#2b-package-structure)
 - [3. Data flow](#3-data-flow)
 - [4. Concurrency strategy – defence in depth](#4-concurrency-strategy--defence-in-depth)
 - [5. Transaction management rules (@Transactional)](#5-transaction-management-rules-transactional)
@@ -27,7 +28,7 @@ flowchart LR
     Client["Client / test harness<br/>(Swagger UI, cURL, k6)"] -->|HTTPS JSON| API
 
     subgraph Service["Scheduler service (Spring Boot, stateless, N instances)"]
-        API["Controller layer<br/>validation, DTO mapping,<br/>HTTP status / error contract"]
+        API["Controller layer<br/>validation, DTO mapping,<br/>HTTP status, `ApiResponse` envelope"]
         SVC["Service layer<br/>business rules, @Transactional,<br/>assignment policy, idempotency"]
         REPO["Repository layer<br/>Spring Data JPA + native queries"]
         CACHE["Availability cache adapter"]
@@ -46,12 +47,31 @@ flowchart LR
 
 | Component | Responsibility | Must **not** do |
 |---|---|---|
-| Controller | Parse/validate request, map to DTOs, translate exceptions to HTTP (RFC 7807), read `Idempotency-Key` | Contain business rules or touch repositories |
+| Controller | Bind and validate the request DTO, call the service, wrap the result in `ApiResponse<T>`, read `Idempotency-Key` | Contain business rules or touch repositories |
 | Service | Business rules (working hours, qualification, assignment), transaction boundaries, retry orchestration, idempotency | Know about HTTP or JSON |
 | Repository | Persistence and queries, including the native availability queries | Contain business decisions |
 | Availability cache | Cache computed free windows; invalidate on booking/cancel | Be trusted for correctness |
 | PostgreSQL | **Source of truth** and final arbiter of "no double booking" | – |
 | Redis | Reduce read load for `GET /availability` | Decide whether a booking is allowed |
+
+## 2b. Package structure
+
+Layer-first, so a request can be traced by walking one folder per layer:
+
+```
+com.keyloop.scheduler
+ |- controller/        HTTP adapters (AvailabilityController)       -> call services, return ApiResponse<T>
+ |- dto/request/       request DTOs, bound and validated            (AvailabilityRequest)
+ |- dto/response/      response DTOs and the envelope               (ApiResponse, ApiError, AvailabilityResponse, ...)
+ |- service/           business rules and transactions              (AvailabilityService, SlotCalculator, ...)
+ |- repository/        persistence and queries                      (CatalogRepository, AppointmentRepository, ...)
+ |- model/             domain records shared by service/repository  (Dealership, Slot, AppointmentWindow, ...)
+ |- exception/         ErrorCode, domain exceptions, GlobalExceptionHandler
+ |- config/            typed configuration and beans                (BookingProperties, ClockConfig)
+ `- common/web/        cross-cutting web infrastructure             (CorrelationIdFilter)
+```
+
+Dependency direction: `controller -> service -> repository`; `dto` and `model` are plain data and depend on nothing above them. Controllers never touch repositories, services never touch HTTP types. Because the layers are separate packages, repositories and services must be `public`; the rule is therefore enforced by architecture tests (ArchUnit) rather than by package-private visibility.
 
 ## 3. Data flow
 
@@ -136,7 +156,7 @@ Both mean "someone else got there first". The booking service therefore treats b
 
 ## 5b. Error handling – `GlobalExceptionHandler`
 
-**Rule:** the service layer throws **unchecked** domain exceptions; controllers never catch; one `@RestControllerAdvice` (`GlobalExceptionHandler`, extending `ResponseEntityExceptionHandler`) turns everything into an RFC 7807 `ProblemDetail`. Because the exceptions are unchecked, `@Transactional` rolls back on them by default.
+**Rule:** the service layer throws **unchecked** domain exceptions; controllers never catch; one `@RestControllerAdvice` (`GlobalExceptionHandler`, extending `ResponseEntityExceptionHandler`) turns everything into an `ApiResponse` error envelope (never a raw exception or stack trace). Because the exceptions are unchecked, `@Transactional` rolls back on them by default.
 
 ### Exception hierarchy
 
@@ -168,27 +188,40 @@ SchedulerException (abstract, RuntimeException) -> carries an ErrorCode (code, H
 | Database or connection pool unavailable (`CannotCreateTransactionException`, pool timeout) | 503 + `Retry-After` | `SERVICE_UNAVAILABLE` |
 | Any other `Exception` | 500 | `INTERNAL_ERROR` (generic message) |
 
-### Response shape
+### Response envelope (`ApiResponse<T>`)
+
+Every endpoint answers with the same envelope; `T` is the endpoint's response DTO. Unused members are omitted.
 
 ```json
 {
-  "type": "urn:keyloop:scheduler:problem:slot-unavailable",
-  "title": "Slot no longer available",
-  "status": 409,
-  "detail": "No bay and qualified technician are free for 2026-03-02T09:00+07:00 (90 min).",
-  "instance": "/api/v1/appointments",
-  "code": "SLOT_UNAVAILABLE",
-  "correlationId": "7f3c...",
-  "timestamp": "2026-03-01T10:15:30Z"
+  "success": true,
+  "data": { "dealershipId": 1, "slots": [ ... ] },
+  "meta": { "correlationId": "7f3c...", "timestamp": "2026-03-01T10:15:30Z" }
 }
 ```
+
+```json
+{
+  "success": false,
+  "error": {
+    "code": "SLOT_UNAVAILABLE",
+    "title": "Slot no longer available",
+    "detail": "No bay and qualified technician are free for 2026-03-02T09:00+07:00 (90 min).",
+    "path": "/api/v1/appointments",
+    "errors": [ { "field": "date", "message": "has an invalid format" } ]
+  },
+  "meta": { "correlationId": "7f3c...", "timestamp": "2026-03-01T10:15:30Z" }
+}
+```
+
+`errors` appears only for input validation problems and lists **all** invalid fields at once. Clients switch on `error.code`, never on `detail`. The HTTP status line still carries the status; the envelope does not replace it.
 
 ### Rules
 
 1. **Translate low-level errors where the knowledge is.** The booking service catches `DataIntegrityViolationException`, reads the **constraint name** (see `03-database-design.md`, section 4) and throws the matching domain exception. The handler's own `DataIntegrityViolationException` branch is only a safety net.
 2. **Never leak internals.** No SQL, constraint names, class names or stack traces in a response. Messages describe the business problem.
 3. **Log by severity.** 4xx: `INFO`/`WARN` without a stack trace (client mistakes are not alerts). 5xx: `ERROR` with the stack trace and the correlation id, and increment an error metric.
-4. **Every response carries the `correlationId`**, matching the log lines.
+4. **Every response carries `meta.correlationId`** (also the `X-Correlation-Id` header), matching the log lines.
 5. **One test per mapping** (`@WebMvcTest`): each exception yields the documented status, `code` and body.
 
 ## 6. Caching design (Redis)

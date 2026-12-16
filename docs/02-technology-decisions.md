@@ -17,8 +17,7 @@
 - [D12 – Observability: Micrometer + OpenTelemetry + structured logs](#d12--observability-micrometer--opentelemetry--structured-logs)
 - [D13 – Packaging and runtime: Docker Compose](#d13--packaging-and-runtime-docker-compose)
 - [D14 – Deployment shape: modular monolith (not microservices)](#d14--deployment-shape-modular-monolith-not-microservices)
-- [D15 – Error handling: one @RestControllerAdvice + RFC 7807 problem details](#d15--error-handling-one-restcontrolleradvice--rfc-7807-problem-details)
-- [D16 – CI/CD: staged GitHub Actions pipeline, image published to GHCR](#d16--cicd-staged-github-actions-pipeline-image-published-to-ghcr)
+- [D15 – Error handling and response envelope: ApiResponse<T> + one @RestControllerAdvice](#d15--error-handling-and-response-envelope-apiresponset--one-restcontrolleradvice)
 <!-- /toc -->
 
 Each decision lists the chosen option, the alternatives I considered, why I chose it, what it costs me, and when I would revisit it.
@@ -35,7 +34,7 @@ Status: **draft for review**.
 ## D2 – Architecture: classic 3 layers (controller → service → repository)
 
 - **Alternatives:** hexagonal/ports-and-adapters, CQRS, a single "fat controller".
-- **Why:** the requirement is clear separation of business logic from the web layer; three layers are easy to read, test and review, and map directly to Spring stereotypes. An architecture test (ArchUnit) can enforce the dependency direction *(proposed)*.
+- **Why:** the requirement is clear separation of business logic from the web layer; three layers are easy to read, test and review, and map directly to Spring stereotypes. Packages are **layer-first** (`controller`, `service`, `repository`, `dto/request`, `dto/response`, `model`, `exception`), so tracing a request means walking one folder per layer. An architecture test (ArchUnit) can enforce the dependency direction *(proposed)*.
 - **Trade-offs:** repositories can leak persistence details upward; the service layer can grow into an anemic "god service". Mitigated by small services and a separate `BookingTransaction` bean.
 - **Revisit when:** multiple delivery mechanisms (REST, messaging) or complex domain rules justify hexagonal.
 
@@ -83,7 +82,7 @@ Status: **draft for review**.
 ## D8 – API style: REST + OpenAPI (springdoc)
 
 - **Alternatives:** GraphQL, gRPC.
-- **Why:** the brief asks for a RESTful API; the resources (appointments, availability) are naturally resources. OpenAPI doubles as the "client contract" the brief allows. Errors use RFC 7807 (`application/problem+json`).
+- **Why:** the brief asks for a RESTful API; the resources (appointments, availability) are naturally resources. OpenAPI doubles as the "client contract" the brief allows. Every response uses the `ApiResponse<T>` envelope (see D15).
 - **Trade-offs:** over/under-fetching compared with GraphQL; no streaming.
 
 ## D9 – Testing: JUnit 5, Mockito, Testcontainers (real PostgreSQL)
@@ -142,26 +141,22 @@ Status: **draft for review**.
 
 - **Alternatives:** microservices (e.g. separate Scheduling, Catalog, Customer services), serverless functions.
 - **Why:** the scope is one cohesive capability with one hard invariant (no double booking). That invariant is enforced by **one database transaction and constraint**. Splitting bookings, resources and customers into services would turn it into a distributed transaction (saga, compensation, eventual consistency) to protect an invariant that a single PostgreSQL constraint gives us for free. It would add network hops, deployment and observability overhead, and more failure modes, with no scaling benefit at this size.
-- **How the design stays split-ready:** the code is organised in modules with clear boundaries (`catalog`, `scheduling`, `customer`), each with its own controller/service/repository packages, and modules talk through service interfaces, not each other's repositories. The 3-layer rule and the module boundaries are checked by architecture tests *(approved differentiator)*.
+- **How the design stays split-ready:** the service classes are grouped by capability (`CatalogService`, `CustomerService`, `AvailabilityService`, later the booking services) and talk to each other only through those services, never through another capability's repository. Splitting later means moving a capability's controller, service and repository together. Those dependency rules are checked by architecture tests *(approved differentiator)*. Trade-off of the layer-first layout: the capability boundary is a naming and test convention rather than a package boundary.
 - **Trade-offs:** one deployable means the whole service scales and releases together, and a bug in one module can affect all.
 - **Revisit when:** teams need independent release cycles, or a module has very different scaling needs (for example availability reads at much higher volume than bookings). The natural first cut is a read-only availability service.
 
-## D15 – Error handling: one `@RestControllerAdvice` + RFC 7807 problem details
+## D15 – Error handling and response envelope: `ApiResponse<T>` + one `@RestControllerAdvice`
 
-- **Alternatives:** `try/catch` in each controller, returning `Result`/`Either` objects from services, framework default error pages.
-- **Why:** business failures are **unchecked custom exceptions** thrown from the service layer (this also makes `@Transactional` roll back by default). A single `GlobalExceptionHandler` translates every exception into one consistent response, so controllers stay free of error handling and no layer leaks stack traces or SQL. RFC 7807 (`application/problem+json`, Spring's `ProblemDetail`) is a standard clients can rely on.
-- **Trade-offs:** exceptions as control flow cost a little performance (negligible here) and the handler becomes a central file that must be kept in sync with the exception hierarchy. A test per mapping prevents drift.
+- **Alternatives:** RFC 7807 problem details (`application/problem+json`) with plain DTOs on success, `try/catch` in each controller, `Result`/`Either` objects returned by services, framework default error pages.
+- **Decision:** every endpoint, success or failure, answers with the same generic envelope `ApiResponse<T>` (`success`, `data`, `error`, `meta`), where `T` is the endpoint's response DTO. Business failures are **unchecked custom exceptions** thrown from the service layer (so `@Transactional` rolls back by default); a single `GlobalExceptionHandler` translates all of them, and the standard Spring MVC exceptions, into the same envelope.
+- **Why:**
+  - A client parses one shape. A typed client can model `ApiResponse<AvailabilityResponse>` once and reuse it; errors are not a second format.
+  - The controller signature states the contract: `ResponseEntity<ApiResponse<AvailabilityResponse>>`.
+  - `meta.correlationId` ties every response, including successes, to the server log line.
+  - Controllers contain no error handling, and no layer leaks stack traces, SQL or class names.
+- **What it costs, honestly:**
+  - RFC 7807 is a standard with tool and client-library support; the envelope is our own convention. To limit that cost, the error member reuses the RFC's `title` and `detail` names, so migrating is a small change.
+  - `success` duplicates what the HTTP status already says. The HTTP status is still set correctly and is the source of truth.
+  - Wrapping every success adds a few bytes and one level of nesting.
+- **Trade-offs:** exceptions as control flow cost a little performance (negligible here), and the handler is a central file that must stay in sync with the exception hierarchy. One test per mapping prevents drift (`AvailabilityControllerTest`, `GlobalExceptionHandlerTest`).
 - Details: `01-system-design.md`, section 5b.
-
-## D16 – CI/CD: staged GitHub Actions pipeline, image published to GHCR
-
-- **Pipeline:** `unit tests` → `build` → `component tests` → `publish image`. Each stage runs only if the previous one passed.
-  - **Unit tests** (`*Test`, `mvn test`): no Docker, no database; includes the `@WebMvcTest` slice tests. Fast feedback.
-  - **Build:** one `mvn package` produces the jar, uploaded as an artifact.
-  - **Component tests** (`*IT`, `mvn verify`, Failsafe): the real application against real PostgreSQL and Redis through Testcontainers. Coverage data from the unit stage is downloaded first, so the final JaCoCo report covers both levels.
-  - **Publish image:** the jar built in stage 2 (the artifact that was tested) is copied into a small runtime image and pushed to `ghcr.io`, tagged with the commit SHA, the branch name, and `latest` on the default branch. Not run for pull requests.
-- **Why this split:** surefire and failsafe separate fast tests from slow ones by naming convention, so a developer can run `mvn test` in seconds and CI can fail early and cheaply. Building once and **promoting the same jar** to the image avoids "it passed in CI but the image is different".
-- **Why GHCR:** authenticates with the built-in `GITHUB_TOKEN`, so no secret to manage, and the package inherits the repository's visibility.
-- **Alternatives:** Docker Hub (needs a stored credential and is rate limited), a multi-stage Dockerfile that compiles inside the image (self-contained but rebuilds what was already tested), Jib (no Dockerfile, but less transparent).
-- **Trade-offs:** component tests need Docker-in-runner (available on `ubuntu-latest`); the image build depends on the artifact hand-off between jobs; a single Dockerfile base-image tag is unpinned by digest (acceptable here, a production setup would pin it).
-
