@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -62,7 +63,7 @@ class AvailabilityControllerTest {
     @Test
     void returnsTheSlotsWithOffsetsInTheDealershipsTimeZone() throws Exception {
         Instant start = Instant.parse("2031-03-03T01:00:00Z");                    // 08:00 in Saigon
-        Availability availability = new Availability(new Dealership(1, "Saigon", SAIGON),
+        Availability availability = new Availability(new Dealership(1, "Saigon", SAIGON, Map.of()),
                 new ServiceType(2, "FULL_SERVICE", "Full service", 90, 15, 7), LocalDate.of(2031, 3, 3), 15,
                 List.of(new Slot(start, start.plusSeconds(5400))));
         when(service.getAvailability(1, 2, LocalDate.of(2031, 3, 3), null)).thenReturn(availability);
@@ -88,7 +89,7 @@ class AvailabilityControllerTest {
     @Test
     void anEmptySlotListIsStillA200() throws Exception {
         when(service.getAvailability(anyLong(), anyLong(), eq(LocalDate.of(2031, 3, 3)), isNull()))
-                .thenReturn(new Availability(new Dealership(1, "Saigon", SAIGON),
+                .thenReturn(new Availability(new Dealership(1, "Saigon", SAIGON, Map.of()),
                         new ServiceType(2, "FULL_SERVICE", "Full service", 90, 15, 7), LocalDate.of(2031, 3, 3), 15,
                         List.of()));
 
@@ -98,7 +99,7 @@ class AvailabilityControllerTest {
     @Test
     void passesTheOptionalVehicleIdToTheService() throws Exception {
         when(service.getAvailability(1, 2, LocalDate.of(2031, 3, 3), 25L)).thenReturn(new Availability(
-                new Dealership(1, "Saigon", SAIGON), new ServiceType(2, "X", "X", 60, 0, 7),
+                new Dealership(1, "Saigon", SAIGON, Map.of()), new ServiceType(2, "X", "X", 60, 0, 7),
                 LocalDate.of(2031, 3, 3), 15, List.of()));
 
         request(VALID + "&vehicleId=25").andExpect(status().isOk());
@@ -116,7 +117,7 @@ class AvailabilityControllerTest {
 
     @Test
     void theMetaCorrelationIdOfASuccessMatchesTheResponseHeader() throws Exception {
-        Availability empty = new Availability(new Dealership(1, "Saigon", SAIGON),
+        Availability empty = new Availability(new Dealership(1, "Saigon", SAIGON, Map.of()),
                 new ServiceType(2, "X", "X", 60, 0, 7), LocalDate.of(2031, 3, 3), 15, List.of());
         when(service.getAvailability(1, 2, LocalDate.of(2031, 3, 3), null)).thenReturn(empty);
 

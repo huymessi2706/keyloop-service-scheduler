@@ -1,69 +1,41 @@
 package com.keyloop.scheduler.repository;
 
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.time.Instant;
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.util.List;
+import java.util.UUID;
 
-import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.stereotype.Repository;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+
+import com.keyloop.scheduler.entity.AppointmentEntity;
 import com.keyloop.scheduler.model.AppointmentWindow;
 import com.keyloop.scheduler.model.TimeWindow;
 
-/** Read-side queries over appointments. Writes (booking, cancelling) arrive with their own endpoints. */
-@Repository
-public class AppointmentRepository {
-
-    private final JdbcClient jdbc;
-
-    AppointmentRepository(JdbcClient jdbc) {
-        this.jdbc = jdbc;
-    }
+public interface AppointmentRepository extends JpaRepository<AppointmentEntity, UUID> {
 
     /**
-     * Confirmed appointments of a dealership that touch [from, to). Served by the partial index
+     * What confirmed appointments of a dealership occupy within [from, to). Projects straight into the read-model
+     * record, so no entity is materialised for a query that only needs six columns. Served by the partial index
      * {@code idx_appointment_dealership_start}.
      */
-    public List<AppointmentWindow> findConfirmedWindows(long dealershipId, Instant from, Instant to) {
-        return jdbc.sql("""
-                        SELECT service_bay_id, technician_id, vehicle_id, start_at, end_at, bay_release_at
-                        FROM appointment
-                        WHERE dealership_id = :dealershipId AND status = 'CONFIRMED'
-                          AND start_at < :to AND bay_release_at > :from""")
-                .param("dealershipId", dealershipId)
-                .param("from", utc(from))
-                .param("to", utc(to))
-                .query(AppointmentRepository::toWindow)
-                .list();
-    }
+    @Query("""
+            select new com.keyloop.scheduler.model.AppointmentWindow(
+                a.serviceBayId, a.technicianId, a.vehicleId, a.startAt, a.endAt, a.bayReleaseAt)
+            from AppointmentEntity a
+            where a.dealershipId = :dealershipId
+              and a.status = com.keyloop.scheduler.model.AppointmentStatus.CONFIRMED
+              and a.startAt < :to and a.bayReleaseAt > :from""")
+    List<AppointmentWindow> findConfirmedWindows(@Param("dealershipId") long dealershipId,
+                                                 @Param("from") Instant from, @Param("to") Instant to);
 
     /** Confirmed appointments of one vehicle (at any dealership) that touch [from, to). */
-    public List<TimeWindow> findVehicleWindows(long vehicleId, Instant from, Instant to) {
-        return jdbc.sql("""
-                        SELECT start_at, end_at FROM appointment
-                        WHERE vehicle_id = :vehicleId AND status = 'CONFIRMED'
-                          AND start_at < :to AND end_at > :from""")
-                .param("vehicleId", vehicleId)
-                .param("from", utc(from))
-                .param("to", utc(to))
-                .query((rs, n) -> new TimeWindow(instant(rs, "start_at"), instant(rs, "end_at")))
-                .list();
-    }
-
-    private static AppointmentWindow toWindow(ResultSet rs, int rowNum) throws SQLException {
-        return new AppointmentWindow(rs.getLong("service_bay_id"), rs.getLong("technician_id"),
-                rs.getLong("vehicle_id"), instant(rs, "start_at"), instant(rs, "end_at"),
-                instant(rs, "bay_release_at"));
-    }
-
-    // The PostgreSQL driver maps TIMESTAMPTZ to OffsetDateTime, not to Instant.
-    private static OffsetDateTime utc(Instant instant) {
-        return OffsetDateTime.ofInstant(instant, ZoneOffset.UTC);
-    }
-
-    private static Instant instant(ResultSet rs, String column) throws SQLException {
-        return rs.getObject(column, OffsetDateTime.class).toInstant();
-    }
+    @Query("""
+            select new com.keyloop.scheduler.model.TimeWindow(a.startAt, a.endAt)
+            from AppointmentEntity a
+            where a.vehicleId = :vehicleId
+              and a.status = com.keyloop.scheduler.model.AppointmentStatus.CONFIRMED
+              and a.startAt < :to and a.endAt > :from""")
+    List<TimeWindow> findVehicleWindows(@Param("vehicleId") long vehicleId,
+                                        @Param("from") Instant from, @Param("to") Instant to);
 }

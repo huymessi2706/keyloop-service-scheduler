@@ -62,7 +62,7 @@ public class AvailabilityService {
                     : "no active qualified technician"));
         }
 
-        Optional<WorkingHours> hours = catalog.getWorkingHours(dealershipId, date.getDayOfWeek());
+        Optional<WorkingHours> hours = dealership.hoursOn(date);
         if (hours.isEmpty()) {
             return result(dealership, serviceType, date, List.of());               // closed that weekday
         }

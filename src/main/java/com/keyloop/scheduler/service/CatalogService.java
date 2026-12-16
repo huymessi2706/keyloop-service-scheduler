@@ -1,47 +1,55 @@
 package com.keyloop.scheduler.service;
 
-import java.time.DayOfWeek;
 import java.util.List;
-import java.util.Optional;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.keyloop.scheduler.exception.ResourceNotFoundException;
+import com.keyloop.scheduler.mapper.CatalogMapper;
 import com.keyloop.scheduler.model.Dealership;
 import com.keyloop.scheduler.model.ServiceType;
-import com.keyloop.scheduler.model.WorkingHours;
-import com.keyloop.scheduler.repository.CatalogRepository;
+import com.keyloop.scheduler.repository.DealershipRepository;
+import com.keyloop.scheduler.repository.ServiceBayRepository;
+import com.keyloop.scheduler.repository.ServiceTypeRepository;
+import com.keyloop.scheduler.repository.TechnicianRepository;
 
-/** The catalog module's public face. Other modules go through this class, never through its repository. */
+/**
+ * Reference data (dealerships, service types, bays, technicians). Entities are loaded and mapped inside the
+ * transaction; only immutable model records leave this class.
+ */
 @Service
 @Transactional(readOnly = true)
 public class CatalogService {
 
-    private final CatalogRepository repository;
+    private final DealershipRepository dealerships;
+    private final ServiceTypeRepository serviceTypes;
+    private final ServiceBayRepository bays;
+    private final TechnicianRepository technicians;
 
-    CatalogService(CatalogRepository repository) {
-        this.repository = repository;
+    CatalogService(DealershipRepository dealerships, ServiceTypeRepository serviceTypes, ServiceBayRepository bays,
+                   TechnicianRepository technicians) {
+        this.dealerships = dealerships;
+        this.serviceTypes = serviceTypes;
+        this.bays = bays;
+        this.technicians = technicians;
     }
 
     public Dealership getDealership(long id) {
-        return repository.findDealership(id).orElseThrow(() -> new ResourceNotFoundException("Dealership", id));
+        return dealerships.findWithSchedule(id).map(CatalogMapper::toModel)
+                .orElseThrow(() -> new ResourceNotFoundException("Dealership", id));
     }
 
     public ServiceType getServiceType(long id) {
-        return repository.findServiceType(id).orElseThrow(() -> new ResourceNotFoundException("Service type", id));
-    }
-
-    /** Empty when the dealership is closed that weekday. */
-    public Optional<WorkingHours> getWorkingHours(long dealershipId, DayOfWeek day) {
-        return repository.findWorkingHours(dealershipId, day);
+        return serviceTypes.findById(id).map(CatalogMapper::toModel)
+                .orElseThrow(() -> new ResourceNotFoundException("Service type", id));
     }
 
     public List<Long> getActiveBayIds(long dealershipId, long bayTypeId) {
-        return repository.findActiveBayIds(dealershipId, bayTypeId);
+        return bays.findActiveIds(dealershipId, bayTypeId);
     }
 
     public List<Long> getQualifiedTechnicianIds(long dealershipId, long serviceTypeId) {
-        return repository.findQualifiedTechnicianIds(dealershipId, serviceTypeId);
+        return technicians.findQualifiedIds(dealershipId, serviceTypeId);
     }
 }

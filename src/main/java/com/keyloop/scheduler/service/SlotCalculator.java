@@ -80,14 +80,14 @@ public final class SlotCalculator {
     private static boolean hasFreeBay(List<Long> bayIds, Map<Long, List<AppointmentWindow>> busyByBay,
                                       Instant start, Instant bayRelease) {
         return bayIds.stream().anyMatch(bay -> busyByBay.getOrDefault(bay, List.of()).stream()
-                .noneMatch(w -> new TimeWindow(w.startAt(), w.bayReleaseAt()).overlaps(start, bayRelease)));
+                .noneMatch(w -> w.bayWindow().overlaps(start, bayRelease)));
     }
 
     private static boolean hasFreeTechnician(List<Long> technicianIds,
                                              Map<Long, List<AppointmentWindow>> busyByTechnician,
                                              Instant start, Instant end) {
         return technicianIds.stream().anyMatch(tech -> busyByTechnician.getOrDefault(tech, List.of()).stream()
-                .noneMatch(w -> new TimeWindow(w.startAt(), w.endAt()).overlaps(start, end)));
+                .noneMatch(w -> w.technicianWindow().overlaps(start, end)));
     }
 
     private static boolean vehicleIsFree(List<TimeWindow> vehicleBusy, Instant start, Instant end) {

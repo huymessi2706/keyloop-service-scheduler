@@ -17,7 +17,7 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
-import java.util.Optional;
+import java.util.Map;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -42,9 +42,11 @@ import com.keyloop.scheduler.model.Availability;
 class AvailabilityServiceTest {
 
     private static final ZoneId SAIGON = ZoneId.of("Asia/Ho_Chi_Minh");
-    private static final Dealership DEALERSHIP = new Dealership(1, "Saigon Motors", SAIGON);
-    private static final ServiceType FULL_SERVICE = new ServiceType(2, "FULL_SERVICE", "Full service", 90, 15, 7);
     private static final WorkingHours HOURS = new WorkingHours(LocalTime.of(8, 0), LocalTime.of(17, 0));
+    /** Open on Mondays only, which keeps every other weekday "closed" without extra stubbing. */
+    private static final Dealership DEALERSHIP = new Dealership(1, "Saigon Motors", SAIGON,
+            Map.of(DayOfWeek.MONDAY, HOURS));
+    private static final ServiceType FULL_SERVICE = new ServiceType(2, "FULL_SERVICE", "Full service", 90, 15, 7);
     private static final LocalDate MONDAY = LocalDate.of(2031, 3, 3);
 
     @Mock CatalogService catalog;
@@ -75,7 +77,6 @@ class AvailabilityServiceTest {
     private void givenResourcesAndHours() {
         when(catalog.getActiveBayIds(1, 7)).thenReturn(List.of(1L, 2L, 3L));
         when(catalog.getQualifiedTechnicianIds(1, 2)).thenReturn(List.of(10L, 11L, 12L));
-        when(catalog.getWorkingHours(1, DayOfWeek.MONDAY)).thenReturn(Optional.of(HOURS));
     }
 
     @Test
@@ -124,8 +125,7 @@ class AvailabilityServiceTest {
         when(catalog.getActiveBayIds(1, 7)).thenReturn(List.of(1L));
         when(catalog.getQualifiedTechnicianIds(1, 2)).thenReturn(List.of(10L));
         LocalDate today = LocalDate.of(2031, 3, 1);                       // Saigon local date at the fixed clock
-        // today + 90 days is a Friday; the dealership is closed then, which keeps this test about the date only
-        when(catalog.getWorkingHours(1, today.plusDays(90).getDayOfWeek())).thenReturn(Optional.empty());
+        // today + 90 days is a Friday; the dealership opens on Mondays only, which keeps this test about the date
 
         assertThatCode(() -> service.getAvailability(1, 2, today.plusDays(90), null)).doesNotThrowAnyException();
         assertThatThrownBy(() -> service.getAvailability(1, 2, today.plusDays(91), null))
@@ -155,10 +155,10 @@ class AvailabilityServiceTest {
 
     @Test
     void aClosedWeekdayYieldsNoSlotsAndSkipsTheAppointmentQueries() {
-        givenDealershipAndService();
+        when(catalog.getDealership(1)).thenReturn(new Dealership(1, "Closed on Mondays", SAIGON, Map.of()));
+        when(catalog.getServiceType(2)).thenReturn(FULL_SERVICE);
         when(catalog.getActiveBayIds(1, 7)).thenReturn(List.of(1L));
         when(catalog.getQualifiedTechnicianIds(1, 2)).thenReturn(List.of(10L));
-        when(catalog.getWorkingHours(1, DayOfWeek.MONDAY)).thenReturn(Optional.empty());
 
         Availability result = service.getAvailability(1, 2, MONDAY, null);
 

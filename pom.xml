@@ -125,6 +125,7 @@
 				<configuration>
 					<!-- unit tests: *Test, no Docker needed -->
 					<skip>${skipUnitTests}</skip>
+					<argLine>@{argLine} -Duser.timezone=Pacific/Auckland</argLine>
 					<excludes>
 						<exclude>**/*IT.java</exclude>
 					</excludes>
@@ -136,6 +137,7 @@
 				<configuration>
 					<!-- component tests: *IT, real PostgreSQL and Redis via Testcontainers -->
 					<skip>${skipComponentTests}</skip>
+					<argLine>@{argLine} -Duser.timezone=Pacific/Auckland</argLine>
 				</configuration>
 				<executions>
 					<execution>
