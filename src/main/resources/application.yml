@@ -27,6 +27,15 @@ spring:
       port: ${REDIS_PORT:6379}
       timeout: 200ms
 
+logging:
+  pattern:
+    correlation: "[%X{correlationId:-}] "     # every log line carries the request's correlation id (see CorrelationIdFilter)
+
+scheduler:
+  booking:
+    slot-granularity-minutes: 15              # A7
+    max-days-ahead: 90                        # A9
+
 server:
   shutdown: graceful
 
