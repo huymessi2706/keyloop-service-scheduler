@@ -3,6 +3,7 @@ package com.keyloop.scheduler.controller;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasItems;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -39,7 +40,7 @@ import com.keyloop.scheduler.service.AvailabilityService;
 
 /**
  * The HTTP contract of GET /api/v1/availability, including every error the endpoint can produce and the shape
- * of the problem body written by the GlobalExceptionHandler. The service is mocked.
+ * of the error envelope written by the GlobalExceptionHandler. The service is mocked.
  */
 @WebMvcTest(AvailabilityController.class)
 class AvailabilityControllerTest {
@@ -69,15 +70,19 @@ class AvailabilityControllerTest {
         request(VALID)
                 .andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", containsString("no-store")))
-                .andExpect(jsonPath("$.dealershipId").value(1))
-                .andExpect(jsonPath("$.serviceTypeId").value(2))
-                .andExpect(jsonPath("$.date").value("2031-03-03"))
-                .andExpect(jsonPath("$.timeZone").value("Asia/Ho_Chi_Minh"))
-                .andExpect(jsonPath("$.durationMinutes").value(90))
-                .andExpect(jsonPath("$.bufferMinutes").value(15))
-                .andExpect(jsonPath("$.slotGranularityMinutes").value(15))
-                .andExpect(jsonPath("$.slots[0].startAt").value("2031-03-03T08:00:00+07:00"))
-                .andExpect(jsonPath("$.slots[0].endAt").value("2031-03-03T09:30:00+07:00"));
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.error").doesNotExist())
+                .andExpect(jsonPath("$.meta.correlationId").exists())
+                .andExpect(jsonPath("$.meta.timestamp").exists())
+                .andExpect(jsonPath("$.data.dealershipId").value(1))
+                .andExpect(jsonPath("$.data.serviceTypeId").value(2))
+                .andExpect(jsonPath("$.data.date").value("2031-03-03"))
+                .andExpect(jsonPath("$.data.timeZone").value("Asia/Ho_Chi_Minh"))
+                .andExpect(jsonPath("$.data.durationMinutes").value(90))
+                .andExpect(jsonPath("$.data.bufferMinutes").value(15))
+                .andExpect(jsonPath("$.data.slotGranularityMinutes").value(15))
+                .andExpect(jsonPath("$.data.slots[0].startAt").value("2031-03-03T08:00:00+07:00"))
+                .andExpect(jsonPath("$.data.slots[0].endAt").value("2031-03-03T09:30:00+07:00"));
     }
 
     @Test
@@ -87,7 +92,7 @@ class AvailabilityControllerTest {
                         new ServiceType(2, "FULL_SERVICE", "Full service", 90, 15, 7), LocalDate.of(2031, 3, 3), 15,
                         List.of()));
 
-        request(VALID).andExpect(status().isOk()).andExpect(jsonPath("$.slots").isEmpty());
+        request(VALID).andExpect(status().isOk()).andExpect(jsonPath("$.data.slots").isEmpty());
     }
 
     @Test
@@ -110,13 +115,24 @@ class AvailabilityControllerTest {
     }
 
     @Test
+    void theMetaCorrelationIdOfASuccessMatchesTheResponseHeader() throws Exception {
+        Availability empty = new Availability(new Dealership(1, "Saigon", SAIGON),
+                new ServiceType(2, "X", "X", 60, 0, 7), LocalDate.of(2031, 3, 3), 15, List.of());
+        when(service.getAvailability(1, 2, LocalDate.of(2031, 3, 3), null)).thenReturn(empty);
+
+        mvc.perform(get(URL + "?" + VALID).header("X-Correlation-Id", "ok-trace-1"))
+                .andExpect(header().string("X-Correlation-Id", "ok-trace-1"))
+                .andExpect(jsonPath("$.meta.correlationId").value("ok-trace-1"));
+    }
+
+    @Test
     void echoesASaneClientCorrelationIdInTheHeaderAndTheErrorBody() throws Exception {
         when(service.getAvailability(anyLong(), anyLong(), eq(LocalDate.of(2031, 3, 3)), isNull()))
                 .thenThrow(new ResourceNotFoundException("Dealership", 1));
 
         mvc.perform(get(URL + "?" + VALID).header("X-Correlation-Id", "trace-abc.123"))
                 .andExpect(header().string("X-Correlation-Id", "trace-abc.123"))
-                .andExpect(jsonPath("$.correlationId").value("trace-abc.123"));
+                .andExpect(jsonPath("$.meta.correlationId").value("trace-abc.123"));
     }
 
     @Test
@@ -131,35 +147,46 @@ class AvailabilityControllerTest {
     void aMissingRequiredParameterIs400WithTheParameterName() throws Exception {
         request("serviceTypeId=2&date=2031-03-03")
                 .andExpect(status().isBadRequest())
-                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
-                .andExpect(jsonPath("$.code").value("INVALID_PARAMETER"))
-                .andExpect(jsonPath("$.errors[*].field").value(hasItem("dealershipId")));
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.error.code").value("INVALID_PARAMETER"))
+                .andExpect(jsonPath("$.error.errors[*].field").value(hasItem("dealershipId")));
+    }
+
+    @Test
+    void everyMissingParameterIsReportedTogetherNotJustTheFirst() throws Exception {
+        mvc.perform(get(URL))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.error.code").value("INVALID_PARAMETER"))
+                .andExpect(jsonPath("$.error.errors.length()").value(3))
+                .andExpect(jsonPath("$.error.errors[*].field").value(hasItems("dealershipId", "serviceTypeId", "date")))
+                .andExpect(jsonPath("$.error.detail").value(containsString("dealershipId")));
     }
 
     @Test
     void aMalformedDateIs400() throws Exception {
         request("dealershipId=1&serviceTypeId=2&date=03-03-2031")
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value("INVALID_PARAMETER"))
-                .andExpect(jsonPath("$.errors[*].field").value(hasItem("date")));
+                .andExpect(jsonPath("$.error.code").value("INVALID_PARAMETER"))
+                .andExpect(jsonPath("$.error.errors[*].field").value(hasItem("date")));
     }
 
     @Test
     void aNonNumericIdIs400() throws Exception {
         request("dealershipId=abc&serviceTypeId=2&date=2031-03-03")
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.errors[*].field").value(hasItem("dealershipId")));
+                .andExpect(jsonPath("$.error.errors[*].field").value(hasItem("dealershipId")));
     }
 
     @Test
     void aNonPositiveIdIs400() throws Exception {
         request("dealershipId=0&serviceTypeId=2&date=2031-03-03")
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value("INVALID_PARAMETER"))
-                .andExpect(jsonPath("$.errors[*].field").value(hasItem("dealershipId")));
+                .andExpect(jsonPath("$.error.code").value("INVALID_PARAMETER"))
+                .andExpect(jsonPath("$.error.errors[*].field").value(hasItem("dealershipId")));
         request("dealershipId=1&serviceTypeId=2&date=2031-03-03&vehicleId=-5")
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.errors[*].field").value(hasItem("vehicleId")));
+                .andExpect(jsonPath("$.error.errors[*].field").value(hasItem("vehicleId")));
     }
 
     // ------------------------------------------------------------------ domain errors
@@ -171,14 +198,14 @@ class AvailabilityControllerTest {
 
         request(VALID)
                 .andExpect(status().isNotFound())
-                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
-                .andExpect(jsonPath("$.status").value(404))
-                .andExpect(jsonPath("$.code").value("RESOURCE_NOT_FOUND"))
-                .andExpect(jsonPath("$.title").value("Resource not found"))
-                .andExpect(jsonPath("$.type").value("urn:keyloop:scheduler:problem:resource-not-found"))
-                .andExpect(jsonPath("$.detail").value("Dealership 999 was not found"))
-                .andExpect(jsonPath("$.instance").value(URL))
-                .andExpect(jsonPath("$.timestamp").exists());
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.data").doesNotExist())
+                .andExpect(jsonPath("$.error.code").value("RESOURCE_NOT_FOUND"))
+                .andExpect(jsonPath("$.error.title").value("Resource not found"))
+                .andExpect(jsonPath("$.error.detail").value("Dealership 999 was not found"))
+                .andExpect(jsonPath("$.error.path").value(URL))
+                .andExpect(jsonPath("$.meta.timestamp").exists());
     }
 
     @Test
@@ -188,8 +215,8 @@ class AvailabilityControllerTest {
 
         request(VALID)
                 .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.code").value("INVALID_BOOKING_REQUEST"))
-                .andExpect(jsonPath("$.detail").value("The date 2031-03-03 is in the past"));
+                .andExpect(jsonPath("$.error.code").value("INVALID_BOOKING_REQUEST"))
+                .andExpect(jsonPath("$.error.detail").value("The date 2031-03-03 is in the past"));
     }
 
     @Test
@@ -199,7 +226,7 @@ class AvailabilityControllerTest {
 
         request(VALID)
                 .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.code").value("SERVICE_NOT_AVAILABLE_AT_DEALERSHIP"));
+                .andExpect(jsonPath("$.error.code").value("SERVICE_NOT_AVAILABLE_AT_DEALERSHIP"));
     }
 
     // ------------------------------------------------------------------ infrastructure errors
@@ -212,7 +239,7 @@ class AvailabilityControllerTest {
         request(VALID)
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(header().string("Retry-After", "5"))
-                .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"))
+                .andExpect(jsonPath("$.error.code").value("SERVICE_UNAVAILABLE"))
                 .andExpect(content().string(not(containsString("db-host"))));
     }
 
@@ -223,8 +250,8 @@ class AvailabilityControllerTest {
 
         request(VALID)
                 .andExpect(status().isInternalServerError())
-                .andExpect(jsonPath("$.code").value("INTERNAL_ERROR"))
-                .andExpect(jsonPath("$.correlationId").exists())
+                .andExpect(jsonPath("$.error.code").value("INTERNAL_ERROR"))
+                .andExpect(jsonPath("$.meta.correlationId").exists())
                 .andExpect(content().string(not(containsString("hunter2"))))
                 .andExpect(content().string(not(containsString("secret-host"))));
     }
@@ -235,14 +262,14 @@ class AvailabilityControllerTest {
     void anUnknownUrlIs404WithTheSameProblemShape() throws Exception {
         mvc.perform(get("/api/v1/nothing-here"))
                 .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.code").value("HTTP_ERROR"))
-                .andExpect(jsonPath("$.correlationId").exists());
+                .andExpect(jsonPath("$.error.code").value("HTTP_ERROR"))
+                .andExpect(jsonPath("$.meta.correlationId").exists());
     }
 
     @Test
     void aWrongMethodIs405() throws Exception {
         mvc.perform(post(URL))
                 .andExpect(status().isMethodNotAllowed())
-                .andExpect(jsonPath("$.code").value("HTTP_ERROR"));
+                .andExpect(jsonPath("$.error.code").value("HTTP_ERROR"));
     }
 }

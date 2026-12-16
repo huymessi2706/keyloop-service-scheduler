@@ -138,29 +138,29 @@ class AvailabilityApiIT {
         availability(dealershipId("Keyloop Saigon Motors"), "FULL_SERVICE", "2031-03-03", "")
                 .andExpect(status().isOk())
                 .andExpect(header().string("X-Correlation-Id", org.hamcrest.Matchers.notNullValue()))
-                .andExpect(jsonPath("$.timeZone").value("Asia/Ho_Chi_Minh"))
-                .andExpect(jsonPath("$.durationMinutes").value(90))
-                .andExpect(jsonPath("$.bufferMinutes").value(15))
-                .andExpect(jsonPath("$.slots.length()").value(30))
-                .andExpect(jsonPath("$.slots[0].startAt").value("2031-03-03T08:00:00+07:00"))
-                .andExpect(jsonPath("$.slots[0].endAt").value("2031-03-03T09:30:00+07:00"))
-                .andExpect(jsonPath("$.slots[29].startAt").value("2031-03-03T15:15:00+07:00"));
+                .andExpect(jsonPath("$.data.timeZone").value("Asia/Ho_Chi_Minh"))
+                .andExpect(jsonPath("$.data.durationMinutes").value(90))
+                .andExpect(jsonPath("$.data.bufferMinutes").value(15))
+                .andExpect(jsonPath("$.data.slots.length()").value(30))
+                .andExpect(jsonPath("$.data.slots[0].startAt").value("2031-03-03T08:00:00+07:00"))
+                .andExpect(jsonPath("$.data.slots[0].endAt").value("2031-03-03T09:30:00+07:00"))
+                .andExpect(jsonPath("$.data.slots[29].startAt").value("2031-03-03T15:15:00+07:00"));
     }
 
     @Test
     void aClosedWeekdayReturnsAnEmptyListNotAnError() throws Exception {
         availability(dealershipId("Keyloop Saigon Motors"), "FULL_SERVICE", "2031-03-02", "")    // a Sunday
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.slots").isEmpty());
+                .andExpect(jsonPath("$.data.slots").isEmpty());
     }
 
     @Test
     void theOtherDealershipUsesItsOwnHoursAndATimeZoneWithAHalfHourOffset() throws Exception {
         availability(dealershipId("Keyloop Mumbai Motors"), "FULL_SERVICE", "2031-03-04", "")
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.timeZone").value("Asia/Kolkata"))
-                .andExpect(jsonPath("$.slots[0].startAt").value("2031-03-04T09:00:00+05:30"))
-                .andExpect(jsonPath("$.slots.length()").value(30));
+                .andExpect(jsonPath("$.data.timeZone").value("Asia/Kolkata"))
+                .andExpect(jsonPath("$.data.slots[0].startAt").value("2031-03-04T09:00:00+05:30"))
+                .andExpect(jsonPath("$.data.slots.length()").value(30));
     }
 
     // ------------------------------------------------------------------ existing appointments
@@ -171,7 +171,7 @@ class AvailabilityApiIT {
         bookSaigon("Bay 2", "Le Thi Binh", PRIUS, "2031-03-03T09:00:00+07:00");
 
         availability(dealershipId("Keyloop Saigon Motors"), "FULL_SERVICE", "2031-03-03", "")
-                .andExpect(jsonPath("$.slots.length()").value(30));
+                .andExpect(jsonPath("$.data.slots.length()").value(30));
     }
 
     @Test
@@ -183,8 +183,8 @@ class AvailabilityApiIT {
         // work ends 10:30 but the bays are held until 10:45 (15 minute buffer)
         availability(dealershipId("Keyloop Saigon Motors"), "FULL_SERVICE", "2031-03-03", "")
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.slots[0].startAt").value("2031-03-03T10:45:00+07:00"))
-                .andExpect(jsonPath("$.slots.length()").value(19));
+                .andExpect(jsonPath("$.data.slots[0].startAt").value("2031-03-03T10:45:00+07:00"))
+                .andExpect(jsonPath("$.data.slots.length()").value(19));
     }
 
     @Test
@@ -195,8 +195,8 @@ class AvailabilityApiIT {
         jdbc.sql("UPDATE appointment SET status = 'CANCELLED'").update();
 
         availability(dealershipId("Keyloop Saigon Motors"), "FULL_SERVICE", "2031-03-03", "")
-                .andExpect(jsonPath("$.slots.length()").value(30))
-                .andExpect(jsonPath("$.slots[0].startAt").value("2031-03-03T08:00:00+07:00"));
+                .andExpect(jsonPath("$.data.slots.length()").value(30))
+                .andExpect(jsonPath("$.data.slots[0].startAt").value("2031-03-03T08:00:00+07:00"));
     }
 
     @Test
@@ -205,10 +205,10 @@ class AvailabilityApiIT {
         long saigon = dealershipId("Keyloop Saigon Motors");
 
         availability(saigon, "FULL_SERVICE", "2031-03-03", "&vehicleId=" + vehicleId(HONDA))
-                .andExpect(jsonPath("$.slots[0].startAt").value("2031-03-03T10:30:00+07:00"))
-                .andExpect(jsonPath("$.slots.length()").value(20));
+                .andExpect(jsonPath("$.data.slots[0].startAt").value("2031-03-03T10:30:00+07:00"))
+                .andExpect(jsonPath("$.data.slots.length()").value(20));
         availability(saigon, "FULL_SERVICE", "2031-03-03", "&vehicleId=" + vehicleId(GOLF))
-                .andExpect(jsonPath("$.slots.length()").value(30));
+                .andExpect(jsonPath("$.data.slots.length()").value(30));
     }
 
     // ------------------------------------------------------------------ "today"
@@ -218,7 +218,7 @@ class AvailabilityApiIT {
         clock.set(Instant.parse("2031-03-03T03:00:00Z"));                     // 10:00 in Saigon
 
         availability(dealershipId("Keyloop Saigon Motors"), "FULL_SERVICE", "2031-03-03", "")
-                .andExpect(jsonPath("$.slots[0].startAt").value("2031-03-03T10:15:00+07:00"));
+                .andExpect(jsonPath("$.data.slots[0].startAt").value("2031-03-03T10:15:00+07:00"));
     }
 
     // ------------------------------------------------------------------ errors
@@ -227,8 +227,8 @@ class AvailabilityApiIT {
     void anUnknownDealershipIs404() throws Exception {
         availability(999, "FULL_SERVICE", "2031-03-03", "")
                 .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.code").value("RESOURCE_NOT_FOUND"))
-                .andExpect(jsonPath("$.detail").value("Dealership 999 was not found"));
+                .andExpect(jsonPath("$.error.code").value("RESOURCE_NOT_FOUND"))
+                .andExpect(jsonPath("$.error.detail").value("Dealership 999 was not found"));
     }
 
     @Test
@@ -236,21 +236,21 @@ class AvailabilityApiIT {
         mvc.perform(get("/api/v1/availability?dealershipId=" + dealershipId("Keyloop Saigon Motors")
                         + "&serviceTypeId=9999&date=2031-03-03"))
                 .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.detail").value("Service type 9999 was not found"));
+                .andExpect(jsonPath("$.error.detail").value("Service type 9999 was not found"));
     }
 
     @Test
     void anUnknownVehicleIs404() throws Exception {
         availability(dealershipId("Keyloop Saigon Motors"), "FULL_SERVICE", "2031-03-03", "&vehicleId=99999")
                 .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.detail").value("Vehicle 99999 was not found"));
+                .andExpect(jsonPath("$.error.detail").value("Vehicle 99999 was not found"));
     }
 
     @Test
     void aDateInThePastIs422() throws Exception {
         availability(dealershipId("Keyloop Saigon Motors"), "FULL_SERVICE", "2031-02-28", "")
                 .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.code").value("INVALID_BOOKING_REQUEST"));
+                .andExpect(jsonPath("$.error.code").value("INVALID_BOOKING_REQUEST"));
     }
 
     @Test
@@ -270,16 +270,16 @@ class AvailabilityApiIT {
 
         availability(dealershipId("Keyloop Saigon Motors"), "PAINT_JOB", "2031-03-03", "")
                 .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.code").value("SERVICE_NOT_AVAILABLE_AT_DEALERSHIP"))
-                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("no active bay")));
+                .andExpect(jsonPath("$.error.code").value("SERVICE_NOT_AVAILABLE_AT_DEALERSHIP"))
+                .andExpect(jsonPath("$.error.detail").value(org.hamcrest.Matchers.containsString("no active bay")));
     }
 
     @Test
     void aBadlyFormedRequestIs400WithTheOffendingParameterNamed() throws Exception {
         mvc.perform(get("/api/v1/availability?dealershipId=1&serviceTypeId=2&date=tomorrow"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value("INVALID_PARAMETER"))
-                .andExpect(jsonPath("$.errors[*].field").value(hasItem("date")));
+                .andExpect(jsonPath("$.error.code").value("INVALID_PARAMETER"))
+                .andExpect(jsonPath("$.error.errors[*].field").value(hasItem("date")));
     }
 
     @Test
@@ -287,6 +287,6 @@ class AvailabilityApiIT {
         mvc.perform(get("/api/v1/availability?dealershipId=999&serviceTypeId=1&date=2031-03-03")
                         .header("X-Correlation-Id", "it-trace-42"))
                 .andExpect(header().string("X-Correlation-Id", "it-trace-42"))
-                .andExpect(jsonPath("$.correlationId").value("it-trace-42"));
+                .andExpect(jsonPath("$.meta.correlationId").value("it-trace-42"));
     }
 }

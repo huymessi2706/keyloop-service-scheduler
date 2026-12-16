@@ -1,8 +1,5 @@
 package com.keyloop.scheduler.exception;
 
-import java.net.URI;
-import java.util.Locale;
-
 import org.springframework.http.HttpStatus;
 
 /**
@@ -49,10 +46,5 @@ public enum ErrorCode {
 
     public String title() {
         return title;
-    }
-
-    /** Problem type, e.g. {@code urn:keyloop:scheduler:problem:slot-unavailable}. */
-    public URI type() {
-        return URI.create("urn:keyloop:scheduler:problem:" + name().toLowerCase(Locale.ROOT).replace('_', '-'));
     }
 }

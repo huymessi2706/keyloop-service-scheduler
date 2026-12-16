@@ -1,17 +1,14 @@
 package com.keyloop.scheduler.dto.response;
 
 import java.time.LocalDate;
-import java.time.OffsetDateTime;
 import java.util.List;
+
 import com.keyloop.scheduler.model.Availability;
 
-/** The JSON contract of {@code GET /api/v1/availability} (docs/04-api-design.md section 3). */
+/** The {@code data} of {@code GET /api/v1/availability} (docs/04-api-design.md section 3). */
 public record AvailabilityResponse(long dealershipId, long serviceTypeId, LocalDate date, String timeZone,
                                    int durationMinutes, int bufferMinutes, int slotGranularityMinutes,
                                    List<SlotResponse> slots) {
-
-    public record SlotResponse(OffsetDateTime startAt, OffsetDateTime endAt) {
-    }
 
     public static AvailabilityResponse from(Availability a) {
         var zone = a.dealership().timeZone();

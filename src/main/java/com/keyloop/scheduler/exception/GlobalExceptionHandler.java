@@ -1,13 +1,11 @@
 package com.keyloop.scheduler.exception;
 
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
+import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.slf4j.MDC;
 import org.springframework.beans.TypeMismatchException;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.HttpHeaders;
@@ -21,23 +19,27 @@ import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.ServletWebRequest;
 import org.springframework.web.context.request.WebRequest;
-import org.springframework.web.bind.annotation.ExceptionHandler;
-import org.springframework.web.bind.annotation.RestControllerAdvice;
-import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
-import com.keyloop.scheduler.common.web.CorrelationIdFilter;
+import com.keyloop.scheduler.dto.response.ApiError;
+import com.keyloop.scheduler.dto.response.ApiResponse;
+import com.keyloop.scheduler.dto.response.FieldIssue;
 
 /**
- * The single place where exceptions become HTTP responses (RFC 7807 problem details). Controllers never catch.
- * See docs/01-system-design.md section 5b for the mapping table.
+ * The single place where exceptions become HTTP responses, always as an {@link ApiResponse} with
+ * {@code success = false}. Controllers never catch. See docs/01-system-design.md section 5b.
  *
  * <p>Extending {@link ResponseEntityExceptionHandler} gives correct handling of the standard Spring MVC
- * exceptions; {@link #handleExceptionInternal} is overridden so that <em>every</em> response, standard or ours,
- * carries the same extension members ({@code code}, {@code correlationId}, {@code timestamp}).
+ * exceptions (status codes, the {@code Allow} header on 405, ...). Its output is a {@code ProblemDetail}; we
+ * intercept {@link #handleExceptionInternal} and re-express it in our envelope, so standard and business errors
+ * look identical to a client.
  */
 @RestControllerAdvice
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
@@ -48,66 +50,62 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(SchedulerException.class)
     ResponseEntity<Object> handleScheduler(SchedulerException ex, WebRequest request) {
         ErrorCode code = ex.getErrorCode();
-        ProblemDetail body = ProblemDetail.forStatusAndDetail(code.status(), ex.getMessage());
-        return handleExceptionInternal(ex, body, new HttpHeaders(), code.status(), request);
+        return respond(ex, code, code.status(), code.title(), ex.getMessage(), List.of(), new HttpHeaders(), request);
     }
 
     /** Database or connection pool unavailable: tell the client to retry shortly (see D10 on pool exhaustion). */
     @ExceptionHandler({DataAccessResourceFailureException.class, CannotCreateTransactionException.class})
     ResponseEntity<Object> handleUnavailable(Exception ex, WebRequest request) {
-        ProblemDetail body = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,
-                "The service is temporarily unable to process requests. Please retry shortly.");
         HttpHeaders headers = new HttpHeaders();
         headers.set(HttpHeaders.RETRY_AFTER, "5");
-        return handleExceptionInternal(ex, body, headers, HttpStatus.SERVICE_UNAVAILABLE, request);
+        ErrorCode code = ErrorCode.SERVICE_UNAVAILABLE;
+        return respond(ex, code, code.status(), code.title(),
+                "The service is temporarily unable to process requests. Please retry shortly.", List.of(), headers,
+                request);
     }
 
     /** Last line of defence: never leak internals. */
     @ExceptionHandler(Exception.class)
     ResponseEntity<Object> handleAny(Exception ex, WebRequest request) {
-        ProblemDetail body = ProblemDetail.forStatusAndDetail(HttpStatus.INTERNAL_SERVER_ERROR,
-                "An unexpected error occurred. Quote the correlationId when reporting it.");
-        return handleExceptionInternal(ex, body, new HttpHeaders(), HttpStatus.INTERNAL_SERVER_ERROR, request);
+        ErrorCode code = ErrorCode.INTERNAL_ERROR;
+        return respond(ex, code, code.status(), code.title(),
+                "An unexpected error occurred. Quote the correlationId when reporting it.", List.of(),
+                new HttpHeaders(), request);
     }
 
+    /** Standard Spring MVC exceptions (bad input, unknown URL, wrong method, ...) all pass through here. */
     @Override
     protected ResponseEntity<Object> handleExceptionInternal(Exception ex, @Nullable Object body, HttpHeaders headers,
-                                                             HttpStatusCode statusCode, WebRequest request) {
-        ResponseEntity<Object> response = super.handleExceptionInternal(ex, body, headers, statusCode, request);
-        if (response != null && response.getBody() instanceof ProblemDetail problem) {
-            ErrorCode code = codeFor(ex, statusCode);
-            problem.setType(code.type());
-            if (!(ex instanceof SchedulerException)) {
-                problem.setTitle(statusCode.is5xxServerError() ? code.title() : problem.getTitle());
-            } else {
-                problem.setTitle(code.title());
-            }
-            problem.setProperty("code", code.name());
-            problem.setProperty("correlationId", MDC.get(CorrelationIdFilter.MDC_KEY));
-            problem.setProperty("timestamp", Instant.now());
-            if (request instanceof ServletWebRequest servletRequest) {
-                problem.setInstance(java.net.URI.create(servletRequest.getRequest().getRequestURI()));
-            }
-            List<Map<String, String>> errors = errorsFor(ex);
-            if (!errors.isEmpty()) {
-                problem.setProperty("errors", errors);
-            }
-        }
+                                                             HttpStatusCode status, WebRequest request) {
+        ErrorCode code = codeFor(ex, status);
+        List<FieldIssue> issues = issuesFor(ex);
+        String detail = !issues.isEmpty() ? summarise(issues)
+                : body instanceof ProblemDetail problem && problem.getDetail() != null ? problem.getDetail()
+                : String.valueOf(ex.getMessage());
+        String title = code == ErrorCode.HTTP_ERROR ? reasonPhrase(status) : code.title();
+        return respond(ex, code, status, title, detail, issues, headers, request);
+    }
+
+    private ResponseEntity<Object> respond(Exception ex, ErrorCode code, HttpStatusCode status, String title,
+                                           String detail, List<FieldIssue> issues, HttpHeaders headers,
+                                           WebRequest request) {
+        String path = request instanceof ServletWebRequest servlet ? servlet.getRequest().getRequestURI() : null;
+        ApiError error = new ApiError(code.name(), title, detail, path, issues.isEmpty() ? null : issues);
+
         // 4xx are the caller's mistakes: one line, no stack trace. 5xx are ours: full stack trace.
-        if (statusCode.is5xxServerError()) {
-            log.error("Request failed with {}", statusCode, ex);
+        if (status.is5xxServerError()) {
+            log.error("Request failed with {}", status, ex);
         } else {
-            log.info("Request rejected with {}: {}", statusCode, ex.getMessage());
+            log.info("Request rejected with {}: {}", status, ex.getMessage());
         }
-        return response;
+        return ResponseEntity.status(status).headers(headers).body(ApiResponse.failure(error));
     }
 
     private static ErrorCode codeFor(Exception ex, HttpStatusCode status) {
-        if (ex instanceof SchedulerException se) {
-            return se.getErrorCode();
-        }
-        if (ex instanceof MethodArgumentNotValidException) {
-            return ErrorCode.VALIDATION_FAILED;
+        if (ex instanceof MethodArgumentNotValidException invalid) {
+            // the same exception type is raised for a JSON body and for query parameters bound to a DTO
+            boolean body = invalid.getParameter().hasParameterAnnotation(RequestBody.class);
+            return body ? ErrorCode.VALIDATION_FAILED : ErrorCode.INVALID_PARAMETER;
         }
         if (ex instanceof HandlerMethodValidationException || ex instanceof TypeMismatchException
                 || ex instanceof MissingServletRequestParameterException) {
@@ -119,32 +117,39 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         if (ex instanceof HttpMessageNotReadableException) {
             return ErrorCode.MALFORMED_REQUEST;
         }
-        if (status.value() == HttpStatus.SERVICE_UNAVAILABLE.value()) {
-            return ErrorCode.SERVICE_UNAVAILABLE;
-        }
         if (status.is5xxServerError()) {
             return ErrorCode.INTERNAL_ERROR;
         }
         return ErrorCode.HTTP_ERROR;
     }
 
-    /** Field-level detail for validation problems: which input was wrong and why. */
-    private static List<Map<String, String>> errorsFor(Exception ex) {
-        List<Map<String, String>> errors = new ArrayList<>();
+    /** Field-level detail for input problems: which input was wrong and why. */
+    private static List<FieldIssue> issuesFor(Exception ex) {
+        List<FieldIssue> issues = new ArrayList<>();
         if (ex instanceof MethodArgumentNotValidException invalid) {
-            invalid.getBindingResult().getFieldErrors()
-                    .forEach(e -> errors.add(Map.of("field", e.getField(), "message", String.valueOf(e.getDefaultMessage()))));
+            invalid.getBindingResult().getFieldErrors().forEach(e -> issues.add(new FieldIssue(e.getField(),
+                    e.isBindingFailure() ? "has an invalid format" : String.valueOf(e.getDefaultMessage()))));
         } else if (ex instanceof HandlerMethodValidationException invalid) {
             invalid.getParameterValidationResults().forEach(result -> {
-                String name = result.getMethodParameter().getParameterName();
-                result.getResolvableErrors().forEach(e -> errors.add(
-                        Map.of("field", String.valueOf(name), "message", String.valueOf(e.getDefaultMessage()))));
+                String name = String.valueOf(result.getMethodParameter().getParameterName());
+                result.getResolvableErrors().forEach(e -> issues.add(new FieldIssue(name,
+                        String.valueOf(e.getDefaultMessage()))));
             });
         } else if (ex instanceof MethodArgumentTypeMismatchException mismatch) {
-            errors.add(Map.of("field", mismatch.getName(), "message", "has an invalid format"));
+            issues.add(new FieldIssue(mismatch.getName(), "has an invalid format"));
         } else if (ex instanceof MissingServletRequestParameterException missing) {
-            errors.add(Map.of("field", missing.getParameterName(), "message", "is required"));
+            issues.add(new FieldIssue(missing.getParameterName(), "is required"));
         }
-        return errors;
+        return issues;
+    }
+
+    private static String summarise(List<FieldIssue> issues) {
+        return "Invalid input: " + issues.stream().map(i -> i.field() + " " + i.message())
+                .collect(Collectors.joining("; "));
+    }
+
+    private static String reasonPhrase(HttpStatusCode status) {
+        HttpStatus known = HttpStatus.resolve(status.value());
+        return known != null ? known.getReasonPhrase() : "HTTP error";
     }
 }
