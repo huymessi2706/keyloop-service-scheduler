@@ -8,8 +8,8 @@ import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
 @ConfigurationPropertiesScan
 public class ServiceSchedulerApplication {
 
-	public static void main(String[] args) {
-		SpringApplication.run(ServiceSchedulerApplication.class, args);
-	}
+    public static void main(String[] args) {
+        SpringApplication.run(ServiceSchedulerApplication.class, args);
+    }
 
 }

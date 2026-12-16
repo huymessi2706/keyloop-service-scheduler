@@ -61,6 +61,23 @@ src/main/java/com/keyloop/scheduler
 
 Every response uses one envelope, `{ "success", "data", "error", "meta" }` (see [docs/01-system-design.md](docs/01-system-design.md) section 5b).
 
+## IntelliJ IDEA
+
+1. **File > Open**, choose the project folder (or `pom.xml`) and open it as a Maven project. IntelliJ imports the dependencies and detects Java 21 from the `pom.xml`.
+2. **JDK:** in *File > Project Structure > Project*, pick a JDK 21 (IntelliJ can download Eclipse Temurin 21 for you).
+3. **Maven:** in *Settings > Build, Execution, Deployment > Build Tools > Maven*, `Bundled (Maven 3)` works out of the box. If `./mvnw` fails on Windows with a certificate revocation error (`CRYPT_E_REVOCATION_OFFLINE`), keep using the bundled Maven.
+4. **Run configurations** are shared in the `.run/` folder and appear in the run dropdown automatically:
+
+| Configuration | What it does | Needs |
+|---|---|---|
+| `Run (self-contained, Testcontainers)` | Starts the app with PostgreSQL and Redis created on the fly | Docker Desktop running |
+| `Run (local PostgreSQL and Redis)` | Starts the app against `docker compose up -d` | the compose stack |
+| `Unit tests (no Docker)` | `mvn test` | nothing |
+| `Unit + component tests (needs Docker)` | `mvn verify` | Docker Desktop running |
+
+5. **Docker:** the green arrow in the gutter of `docker-compose.yml` starts the local stack from the IDE (*Services* tool window).
+6. Formatting follows `.editorconfig` (UTF-8, LF, 4 spaces); IntelliJ applies it automatically.
+
 ## Testing strategy
 
 | Level | Naming | Runs with | What it covers |
