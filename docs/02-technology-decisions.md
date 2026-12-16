@@ -8,7 +8,7 @@
 - [D3 – Primary store: PostgreSQL](#d3--primary-store-postgresql)
 - [D4 – How to prevent double booking](#d4--how-to-prevent-double-booking)
 - [D5 – Cache: Redis (availability reads only)](#d5--cache-redis-availability-reads-only)
-- [D6 – Data access: Spring Data JPA + native queries for availability](#d6--data-access-spring-data-jpa--native-queries-for-availability)
+- [D6 – Data access: JdbcClient for read models, Spring Data JPA for aggregates](#d6--data-access-jdbcclient-for-read-models-spring-data-jpa-for-aggregates)
 - [D7 – Schema migrations: Flyway](#d7--schema-migrations-flyway)
 - [D8 – API style: REST + OpenAPI (springdoc)](#d8--api-style-rest--openapi-springdoc)
 - [D9 – Testing: JUnit 5, Mockito, Testcontainers (real PostgreSQL)](#d9--testing-junit-5-mockito-testcontainers-real-postgresql)
@@ -18,6 +18,7 @@
 - [D13 – Packaging and runtime: Docker Compose](#d13--packaging-and-runtime-docker-compose)
 - [D14 – Deployment shape: modular monolith (not microservices)](#d14--deployment-shape-modular-monolith-not-microservices)
 - [D15 – Error handling: one @RestControllerAdvice + RFC 7807 problem details](#d15--error-handling-one-restcontrolleradvice--rfc-7807-problem-details)
+- [D16 – CI/CD: staged GitHub Actions pipeline, image published to GHCR](#d16--cicd-staged-github-actions-pipeline-image-published-to-ghcr)
 <!-- /toc -->
 
 Each decision lists the chosen option, the alternatives I considered, why I chose it, what it costs me, and when I would revisit it.
@@ -66,12 +67,12 @@ Status: **draft for review**.
 - **Trade-offs:** extra infrastructure and failure mode, eventual consistency (a slot may be shown free for up to the TTL), invalidation complexity.
 - **Revisit when:** measurements show PostgreSQL already meets the latency target. I will benchmark with and without the cache and keep Redis only if the numbers justify it *(proposed)*.
 
-## D6 – Data access: Spring Data JPA + native queries for availability
+## D6 – Data access: `JdbcClient` for read models, Spring Data JPA for aggregates
 
-- **Alternatives:** jOOQ, plain `JdbcTemplate`/JDBC, MyBatis.
-- **Why:** JPA speeds up CRUD and gives `@Version`; the few range/overlap queries are written as explicit native SQL, which is clearer and uses PostgreSQL features directly.
-- **Trade-offs:** ORM pitfalls (N+1, lazy loading), and mixing JPA with native SQL needs care.
-- **Revisit when:** most queries become complex SQL, where jOOQ gives type-safe SQL.
+- **Alternatives:** JPA everywhere, jOOQ, plain `JdbcTemplate`/JDBC, MyBatis.
+- **Why:** the read side (reference data lookups, the busy-interval query behind availability) is small, explicit SQL that returns simple records. `JdbcClient` keeps that SQL visible, avoids an entity graph and lazy-loading, and maps straight to immutable records. JPA stays for the **write side** (the `Appointment` aggregate, `@Version` for status changes), where dirty checking and optimistic locking earn their keep. Both share the same `@Transactional` boundaries because Spring exposes the JPA transaction's connection to `JdbcClient`.
+- **Trade-offs:** two data-access styles in one code base, and hand-written SQL is not refactoring-safe; the integration tests run every query against real PostgreSQL to compensate.
+- **Revisit when:** most queries become complex, where jOOQ gives type-safe SQL.
 
 ## D7 – Schema migrations: Flyway
 
@@ -151,3 +152,16 @@ Status: **draft for review**.
 - **Why:** business failures are **unchecked custom exceptions** thrown from the service layer (this also makes `@Transactional` roll back by default). A single `GlobalExceptionHandler` translates every exception into one consistent response, so controllers stay free of error handling and no layer leaks stack traces or SQL. RFC 7807 (`application/problem+json`, Spring's `ProblemDetail`) is a standard clients can rely on.
 - **Trade-offs:** exceptions as control flow cost a little performance (negligible here) and the handler becomes a central file that must be kept in sync with the exception hierarchy. A test per mapping prevents drift.
 - Details: `01-system-design.md`, section 5b.
+
+## D16 – CI/CD: staged GitHub Actions pipeline, image published to GHCR
+
+- **Pipeline:** `unit tests` → `build` → `component tests` → `publish image`. Each stage runs only if the previous one passed.
+  - **Unit tests** (`*Test`, `mvn test`): no Docker, no database; includes the `@WebMvcTest` slice tests. Fast feedback.
+  - **Build:** one `mvn package` produces the jar, uploaded as an artifact.
+  - **Component tests** (`*IT`, `mvn verify`, Failsafe): the real application against real PostgreSQL and Redis through Testcontainers. Coverage data from the unit stage is downloaded first, so the final JaCoCo report covers both levels.
+  - **Publish image:** the jar built in stage 2 (the artifact that was tested) is copied into a small runtime image and pushed to `ghcr.io`, tagged with the commit SHA, the branch name, and `latest` on the default branch. Not run for pull requests.
+- **Why this split:** surefire and failsafe separate fast tests from slow ones by naming convention, so a developer can run `mvn test` in seconds and CI can fail early and cheaply. Building once and **promoting the same jar** to the image avoids "it passed in CI but the image is different".
+- **Why GHCR:** authenticates with the built-in `GITHUB_TOKEN`, so no secret to manage, and the package inherits the repository's visibility.
+- **Alternatives:** Docker Hub (needs a stored credential and is rate limited), a multi-stage Dockerfile that compiles inside the image (self-contained but rebuilds what was already tested), Jib (no Dockerfile, but less transparent).
+- **Trade-offs:** component tests need Docker-in-runner (available on `ubuntu-latest`); the image build depends on the artifact hand-off between jobs; a single Dockerfile base-image tag is unpinned by digest (acceptable here, a production setup would pin it).
+

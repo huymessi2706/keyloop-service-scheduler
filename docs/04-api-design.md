@@ -76,7 +76,7 @@ Answers: "At which start times could this service be booked?" The result is **ad
 ```
 
 - `slots` is an empty array (still `200`) when nothing is free.
-- Response header `X-Cache: HIT | MISS` (visible in the benchmark). Cache key and rules: `01-system-design.md` section 6. Requests with `vehicleId` bypass the shared cache (their result is per-vehicle) and filter the cached result instead.
+- *(Caching step, not yet implemented: the endpoint currently always reads PostgreSQL.)* Response header `X-Cache: HIT | MISS` (visible in the benchmark). Cache key and rules: `01-system-design.md` section 6. Requests with `vehicleId` bypass the shared cache (their result is per-vehicle) and filter the cached result instead.
 
 **A start time is listed when, for that interval**
 1. It is on a 15-minute boundary in dealership-local time (A7), not in the past, and the whole appointment **including the buffer** fits inside that day's working hours (A6).

@@ -3,7 +3,14 @@
 Appointment scheduler for dealership service departments (Keyloop technical assessment, **Scenario A**).
 It books a **service bay** and a **qualified technician** for a vehicle, and guarantees that no resource is ever double-booked, even under concurrent requests.
 
-> Work in progress. Documentation is written incrementally together with the code.
+> Work in progress, built one endpoint at a time, each with its tests. Documentation is written together with the code.
+
+| Endpoint | Status |
+|---|---|
+| `GET /api/v1/availability` | implemented |
+| `POST /api/v1/appointments` | planned |
+| `GET /api/v1/appointments/{id}` | planned |
+| `POST /api/v1/appointments/{id}/cancel` | planned |
 
 ## Documentation
 
@@ -17,13 +24,42 @@ It books a **service bay** and a **qualified technician** for a vehicle, and gua
 
 ## Build, run and test
 
-Requirements: JDK 21 and Docker (tests start PostgreSQL and Redis with Testcontainers).
+Requirements: JDK 21 and Docker (component tests start PostgreSQL and Redis with Testcontainers).
 
 ```
-docker compose up -d          # PostgreSQL 16 and Redis 7
-./mvnw verify                 # build, run all tests, coverage report in target/site/jacoco
+docker compose up -d          # PostgreSQL 16 and Redis 7 for local runs
+./mvnw test                   # unit tests only: fast, no Docker needed
+./mvnw verify                 # unit + component tests, coverage report in target/site/jacoco
 ./mvnw spring-boot:run        # start the service on http://localhost:8080
 ```
+
+Try it (the seed data has two dealerships, ids 1 and 2, and service types 1 to 3):
+
+```
+curl "http://localhost:8080/api/v1/availability?dealershipId=1&serviceTypeId=2&date=2026-12-21"
+```
+
+### Run the container image
+
+CI publishes the image to GitHub Container Registry on every push to `main` and `feature/**`:
+
+```
+docker run --rm -p 8080:8080 -e DB_URL=jdbc:postgresql://host.docker.internal:5432/scheduler \
+  -e REDIS_HOST=host.docker.internal ghcr.io/huymessi2706/keyloop-service-scheduler:latest
+```
+
+## Testing strategy
+
+| Level | Naming | Runs with | What it covers |
+|---|---|---|---|
+| Unit | `*Test` | `mvn test` | Pure business rules (`SlotCalculator`), services with mocked collaborators, controller + error handling through `@WebMvcTest` |
+| Component | `*IT` | `mvn verify` | The real application against real PostgreSQL and Redis (Testcontainers): HTTP in, SQL out, schema constraints, a 12-thread concurrency test |
+
+The component tests use real PostgreSQL on purpose: the "no double booking" guarantee is a PostgreSQL exclusion constraint, which an in-memory database such as H2 cannot express.
+
+## CI
+
+GitHub Actions runs `unit tests` → `build` → `component tests` → `publish image`, each stage gating the next (see [docs/02-technology-decisions.md](docs/02-technology-decisions.md), decision D16).
 
 ## AI Collaboration Narrative
 

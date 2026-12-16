@@ -109,7 +109,7 @@ The hard problem: two requests both see the last free slot and both try to take 
 
 ### What a lost race looks like (verified by test)
 
-`DatabaseInvariantsTest` fires 12 concurrent inserts at the same bay and time. In every run **exactly one succeeds**, which proves the invariant. The 11 losers do not all fail the same way:
+`DatabaseInvariantsIT` fires 12 concurrent inserts at the same bay and time. In every run **exactly one succeeds**, which proves the invariant. The 11 losers do not all fail the same way:
 
 - `23P01` `exclusion_violation`: the expected refusal, or
 - `40P01` `deadlock_detected`: with several exclusion constraints (bay, technician, vehicle), two concurrent inserts can each wait for the other's uncommitted row; PostgreSQL aborts one as the deadlock victim. The row was **not** written.
