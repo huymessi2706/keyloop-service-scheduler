@@ -21,12 +21,16 @@ import com.keyloop.scheduler.model.TimeWindow;
 import com.keyloop.scheduler.model.Availability;
 import com.keyloop.scheduler.model.Slot;
 
+import lombok.AccessLevel;
+import lombok.RequiredArgsConstructor;
+
 /**
  * Use case: which start times could this service be booked at? The answer is advisory; booking re-validates
  * against the database constraints (docs/01-system-design.md section 4).
  *
  * <p>Read-only transaction: both appointment queries see one consistent snapshot.
  */
+@RequiredArgsConstructor(access = AccessLevel.PACKAGE)
 @Service
 @Transactional(readOnly = true)
 public class AvailabilityService {
@@ -36,15 +40,6 @@ public class AvailabilityService {
     private final AppointmentRepository appointments;
     private final BookingProperties properties;
     private final Clock clock;
-
-    AvailabilityService(CatalogService catalog, CustomerService customers, AppointmentRepository appointments,
-                        BookingProperties properties, Clock clock) {
-        this.catalog = catalog;
-        this.customers = customers;
-        this.appointments = appointments;
-        this.properties = properties;
-        this.clock = clock;
-    }
 
     public Availability getAvailability(long dealershipId, long serviceTypeId, LocalDate date, Long vehicleId) {
         Dealership dealership = catalog.getDealership(dealershipId);               // 404

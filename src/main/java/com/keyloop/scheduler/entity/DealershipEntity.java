@@ -14,8 +14,15 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.MapKeyColumn;
 import jakarta.persistence.Table;
+import lombok.AccessLevel;
+import lombok.Data;
+import lombok.EqualsAndHashCode;
+import lombok.NoArgsConstructor;
+import lombok.ToString;
 
 /** A dealership and its weekly opening schedule (ISO day of week, 1 = Monday, to the hours of that day). */
+@Data
+@NoArgsConstructor(access = AccessLevel.PROTECTED)
 @Entity
 @Table(name = "dealership")
 public class DealershipEntity {
@@ -30,27 +37,11 @@ public class DealershipEntity {
     @Column(name = "time_zone", nullable = false)
     private String timeZone;
 
+    /** Lazy, so it must stay out of toString/equals/hashCode: touching it outside a transaction would throw. */
+    @ToString.Exclude
+    @EqualsAndHashCode.Exclude
     @ElementCollection(fetch = FetchType.LAZY)
     @CollectionTable(name = "dealership_working_hours", joinColumns = @JoinColumn(name = "dealership_id"))
     @MapKeyColumn(name = "day_of_week")
     private Map<Short, WorkingHoursEmbeddable> workingHours = new HashMap<>();
-
-    protected DealershipEntity() {
-    }
-
-    public Long getId() {
-        return id;
-    }
-
-    public String getName() {
-        return name;
-    }
-
-    public String getTimeZone() {
-        return timeZone;
-    }
-
-    public Map<Short, WorkingHoursEmbeddable> getWorkingHours() {
-        return workingHours;
-    }
 }

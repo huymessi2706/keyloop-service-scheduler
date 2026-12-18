@@ -13,8 +13,15 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.JoinTable;
 import jakarta.persistence.ManyToMany;
 import jakarta.persistence.Table;
+import lombok.AccessLevel;
+import lombok.Data;
+import lombok.EqualsAndHashCode;
+import lombok.NoArgsConstructor;
+import lombok.ToString;
 
 /** A technician and the service types they are qualified for (A3). */
+@Data
+@NoArgsConstructor(access = AccessLevel.PROTECTED)
 @Entity
 @Table(name = "technician")
 public class TechnicianEntity {
@@ -32,32 +39,12 @@ public class TechnicianEntity {
     @Column(nullable = false)
     private boolean active;
 
+    /** Lazy, so it must stay out of toString/equals/hashCode: touching it outside a transaction would throw. */
+    @ToString.Exclude
+    @EqualsAndHashCode.Exclude
     @ManyToMany(fetch = FetchType.LAZY)
     @JoinTable(name = "technician_qualification",
             joinColumns = @JoinColumn(name = "technician_id"),
             inverseJoinColumns = @JoinColumn(name = "service_type_id"))
     private Set<ServiceTypeEntity> qualifiedFor = new HashSet<>();
-
-    protected TechnicianEntity() {
-    }
-
-    public Long getId() {
-        return id;
-    }
-
-    public Long getDealershipId() {
-        return dealershipId;
-    }
-
-    public String getFullName() {
-        return fullName;
-    }
-
-    public boolean isActive() {
-        return active;
-    }
-
-    public Set<ServiceTypeEntity> getQualifiedFor() {
-        return qualifiedFor;
-    }
 }

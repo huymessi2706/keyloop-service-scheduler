@@ -15,19 +15,19 @@ import com.keyloop.scheduler.service.AvailabilityService;
 
 import jakarta.validation.Valid;
 
+import lombok.AccessLevel;
+import lombok.RequiredArgsConstructor;
+
 /**
  * HTTP adapter only: bind and validate the request DTO, call the service, wrap the result. No business rules
  * here. Errors are thrown, never caught; the GlobalExceptionHandler translates them.
  */
+@RequiredArgsConstructor(access = AccessLevel.PACKAGE)
 @RestController
 @RequestMapping("/api/v1/availability")
 class AvailabilityController {
 
     private final AvailabilityService service;
-
-    AvailabilityController(AvailabilityService service) {
-        this.service = service;
-    }
 
     @GetMapping
     ResponseEntity<ApiResponse<AvailabilityResponse>> getAvailability(@Valid @ModelAttribute AvailabilityRequest request) {

@@ -14,10 +14,14 @@ import com.keyloop.scheduler.repository.ServiceBayRepository;
 import com.keyloop.scheduler.repository.ServiceTypeRepository;
 import com.keyloop.scheduler.repository.TechnicianRepository;
 
+import lombok.AccessLevel;
+import lombok.RequiredArgsConstructor;
+
 /**
  * Reference data (dealerships, service types, bays, technicians). Entities are loaded and mapped inside the
  * transaction; only immutable model records leave this class.
  */
+@RequiredArgsConstructor(access = AccessLevel.PACKAGE)
 @Service
 @Transactional(readOnly = true)
 public class CatalogService {
@@ -26,14 +30,6 @@ public class CatalogService {
     private final ServiceTypeRepository serviceTypes;
     private final ServiceBayRepository bays;
     private final TechnicianRepository technicians;
-
-    CatalogService(DealershipRepository dealerships, ServiceTypeRepository serviceTypes, ServiceBayRepository bays,
-                   TechnicianRepository technicians) {
-        this.dealerships = dealerships;
-        this.serviceTypes = serviceTypes;
-        this.bays = bays;
-        this.technicians = technicians;
-    }
 
     public Dealership getDealership(long id) {
         return dealerships.findWithSchedule(id).map(CatalogMapper::toModel)

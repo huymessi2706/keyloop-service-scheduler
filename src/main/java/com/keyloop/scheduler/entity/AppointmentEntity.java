@@ -12,12 +12,17 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
+import lombok.AccessLevel;
+import lombok.Data;
+import lombok.NoArgsConstructor;
 
 /**
  * A booked appointment. Associations are kept as plain ids on purpose: the database enforces the integrity
  * (composite foreign keys and exclusion constraints, see docs/03), and the booking flow never needs the related
  * rows loaded. Read-only for now; creation arrives with POST /appointments.
  */
+@Data
+@NoArgsConstructor(access = AccessLevel.PROTECTED)
 @Entity
 @Table(name = "appointment")
 public class AppointmentEntity {
@@ -60,55 +65,4 @@ public class AppointmentEntity {
     @Version
     @Column(nullable = false)
     private long version;
-
-    protected AppointmentEntity() {
-    }
-
-    public UUID getId() {
-        return id;
-    }
-
-    public Long getCustomerId() {
-        return customerId;
-    }
-
-    public Long getVehicleId() {
-        return vehicleId;
-    }
-
-    public Long getDealershipId() {
-        return dealershipId;
-    }
-
-    public Long getServiceTypeId() {
-        return serviceTypeId;
-    }
-
-    public Long getServiceBayId() {
-        return serviceBayId;
-    }
-
-    public Long getTechnicianId() {
-        return technicianId;
-    }
-
-    public Instant getStartAt() {
-        return startAt;
-    }
-
-    public Instant getEndAt() {
-        return endAt;
-    }
-
-    public Instant getBayReleaseAt() {
-        return bayReleaseAt;
-    }
-
-    public AppointmentStatus getStatus() {
-        return status;
-    }
-
-    public long getVersion() {
-        return version;
-    }
 }

@@ -6,7 +6,12 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import lombok.AccessLevel;
+import lombok.Data;
+import lombok.NoArgsConstructor;
 
+@Data
+@NoArgsConstructor(access = AccessLevel.PROTECTED)
 @Entity
 @Table(name = "service_bay")
 public class ServiceBayEntity {
@@ -26,27 +31,4 @@ public class ServiceBayEntity {
 
     @Column(nullable = false)
     private boolean active;
-
-    protected ServiceBayEntity() {
-    }
-
-    public Long getId() {
-        return id;
-    }
-
-    public Long getDealershipId() {
-        return dealershipId;
-    }
-
-    public Long getBayTypeId() {
-        return bayTypeId;
-    }
-
-    public String getName() {
-        return name;
-    }
-
-    public boolean isActive() {
-        return active;
-    }
 }

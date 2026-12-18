@@ -4,8 +4,13 @@ import java.time.LocalTime;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Embeddable;
+import lombok.AccessLevel;
+import lombok.Data;
+import lombok.NoArgsConstructor;
 
 /** One weekday's opening hours, stored in {@code dealership_working_hours} and owned by the dealership. */
+@Data
+@NoArgsConstructor(access = AccessLevel.PROTECTED)
 @Embeddable
 public class WorkingHoursEmbeddable {
 
@@ -14,15 +19,4 @@ public class WorkingHoursEmbeddable {
 
     @Column(name = "close_time", nullable = false)
     private LocalTime closeTime;
-
-    protected WorkingHoursEmbeddable() {
-    }
-
-    public LocalTime getOpenTime() {
-        return openTime;
-    }
-
-    public LocalTime getCloseTime() {
-        return closeTime;
-    }
 }
