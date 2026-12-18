@@ -6,27 +6,23 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
-import java.time.ZoneOffset;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
-import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
 import com.keyloop.scheduler.TestcontainersConfiguration;
+import com.keyloop.scheduler.support.TestClockConfig;
 
 /**
  * Component test: the real application (controller, service, repositories, Flyway schema, seed data) against a
@@ -37,48 +33,15 @@ import com.keyloop.scheduler.TestcontainersConfiguration;
  */
 @SpringBootTest
 @AutoConfigureMockMvc
-@Import({TestcontainersConfiguration.class, AvailabilityApiIT.TestClockConfig.class})
+@Import({TestcontainersConfiguration.class, TestClockConfig.class})
 class AvailabilityApiIT {
 
-    /** Saturday 2031-03-01 00:00 UTC, so Monday 2031-03-03 and Tuesday 2031-03-04 are in the future. */
-    private static final Instant NOW = Instant.parse("2031-03-01T00:00:00Z");
+    private static final Instant NOW = TestClockConfig.START;
     private static final ZoneId SAIGON = ZoneId.of("Asia/Ho_Chi_Minh");
-
-    @TestConfiguration
-    static class TestClockConfig {
-        @Bean
-        @Primary
-        MutableClock testClock() {
-            return new MutableClock(NOW);
-        }
-    }
-
-    /** A clock the test can move; {@code withZone} returns a snapshot, which is all the service needs. */
-    static final class MutableClock extends Clock {
-        private volatile Instant instant;
-        private final ZoneId zone;
-
-        MutableClock(Instant instant) {
-            this(instant, ZoneOffset.UTC);
-        }
-
-        private MutableClock(Instant instant, ZoneId zone) {
-            this.instant = instant;
-            this.zone = zone;
-        }
-
-        void set(Instant instant) {
-            this.instant = instant;
-        }
-
-        @Override public ZoneId getZone() { return zone; }
-        @Override public Clock withZone(ZoneId z) { return new MutableClock(instant, z); }
-        @Override public Instant instant() { return instant; }
-    }
 
     @Autowired MockMvc mvc;
     @Autowired JdbcClient jdbc;
-    @Autowired MutableClock clock;
+    @Autowired TestClockConfig.MutableClock clock;
 
     @BeforeEach
     void reset() {

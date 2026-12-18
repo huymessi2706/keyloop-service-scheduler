@@ -37,11 +37,22 @@ public class BookingTransaction {
     @Transactional
     public UUID reserve(BookingCommand command, String idempotencyKey, BookingRules.Timing timing, long bayId,
                         long technicianId) {
+        // Bookings for the same dealership and day queue up here instead of colliding in the database. Without
+        // this, concurrent inserts into the three exclusion constraints wait on each other's uncommitted rows and
+        // deadlock; PostgreSQL resolves each deadlock only after deadlock_timeout (1 s), so a contended slot cost
+        // many seconds per request. The constraints remain the final guard; the lock just removes the pile-up.
+        appointments.lockBookingDay(lockKey(command.dealershipId(), timing));
+
         UUID id = UUID.randomUUID();
         appointments.saveAndFlush(AppointmentEntity.confirmed(id, command.customerId(), command.vehicleId(),
                 command.dealershipId(), command.serviceTypeId(), bayId, technicianId, timing.start(), timing.end(),
                 timing.bayRelease(), clock.instant()));
         idempotency.complete(command.customerId(), idempotencyKey, id);
         return id;
+    }
+
+    /** One key per dealership and local day. A collision between two different days would only cost a wait. */
+    static long lockKey(long dealershipId, BookingRules.Timing timing) {
+        return dealershipId * 100_000L + timing.date().toEpochDay();
     }
 }
