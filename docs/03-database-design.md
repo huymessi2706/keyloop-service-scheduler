@@ -159,18 +159,22 @@ CREATE TABLE appointment (
 CREATE INDEX idx_appointment_dealership_start ON appointment (dealership_id, start_at) WHERE status = 'CONFIRMED';
 CREATE INDEX idx_appointment_customer         ON appointment (customer_id, start_at DESC);
 
--- ---------- idempotency ----------
+-- ---------- idempotency (V1, reshaped by V3: the outcome is a reference, not a copy of the response) ----------
 CREATE TABLE idempotency_key (
     customer_id     BIGINT      NOT NULL REFERENCES customer(id),
     idempotency_key TEXT        NOT NULL,
-    request_hash    CHAR(64)    NOT NULL,                       -- SHA-256 of the canonical request body
+    request_hash    CHAR(64)    NOT NULL,                       -- SHA-256 of the request's meaning
     status          TEXT        NOT NULL CHECK (status IN ('IN_PROGRESS', 'COMPLETED')),
-    response_status INT,
-    response_body   JSONB,
-    appointment_id  UUID REFERENCES appointment(id),
+    appointment_id  UUID REFERENCES appointment(id),            -- set when the request succeeded
+    failure_code    TEXT,                                       -- set when it ended in a business failure
+    failure_detail  TEXT,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     expires_at      TIMESTAMPTZ NOT NULL,
-    PRIMARY KEY (customer_id, idempotency_key)
+    PRIMARY KEY (customer_id, idempotency_key),
+    -- exactly one outcome once finished, none while the request is still being processed
+    CONSTRAINT ck_idempotency_outcome CHECK (
+        (status = 'IN_PROGRESS' AND appointment_id IS NULL AND failure_code IS NULL)
+     OR (status = 'COMPLETED'   AND ((appointment_id IS NOT NULL) <> (failure_code IS NOT NULL))))
 );
 CREATE INDEX idx_idempotency_expires ON idempotency_key (expires_at);
 ```
@@ -188,7 +192,7 @@ CREATE INDEX idx_idempotency_expires ON idempotency_key (expires_at);
 | `status` as `TEXT` + `CHECK` instead of a PostgreSQL `ENUM` | Adding a value to an `ENUM` is awkward in migrations; a `CHECK` is simple to change. |
 | `TIMESTAMPTZ` everywhere | Instants are stored in UTC; the dealership's `time_zone` is used only to interpret working hours (A5). |
 | `version` column | JPA `@Version` guards concurrent status changes (for example two cancel requests). It is **not** what prevents double booking. |
-| Idempotency table keyed by `(customer_id, key)` | Keys are scoped per customer, so two customers can reuse the same string. Stored `request_hash` detects a key reused with a different body. |
+| Idempotency table keyed by `(customer_id, key)` | Keys are scoped per customer, so two customers can reuse the same string. Stored `request_hash` detects a key reused with a different body. The outcome is a reference (`appointment_id`) or a failure code, enforced by a `CHECK`; no response JSON is copied (migration `V3`). |
 | VIN `CHECK` | VINs are 17 characters and never contain I, O or Q. |
 
 ## 4. Conflict handling contract (database → application)

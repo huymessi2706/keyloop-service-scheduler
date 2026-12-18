@@ -156,13 +156,16 @@ Books an appointment. The system assigns a bay and a technician (A1, A14).
 | Situation | Result |
 |---|---|
 | New key | Process normally. |
-| Same key, same body, already completed | Return the **original status and body**, plus header `Idempotent-Replayed: true`. No second appointment. |
-| Same key, same body, still processing | `409` `REQUEST_IN_PROGRESS` (client should retry shortly). |
+| Same key, same body, already completed | Return the appointment again (`201`) with header `Idempotent-Replayed: true`. It is the appointment **as it is now** (for example `CANCELLED` if cancelled since), not a frozen copy. No second appointment. |
+| Same key, same body, still processing | `409` `REQUEST_IN_PROGRESS` (client should retry shortly). A claim still unfinished after 30 seconds is presumed abandoned (the server crashed) and can be taken over. |
 | Same key, **different** body | `422` `IDEMPOTENCY_KEY_REUSED`. |
-| Business failure (for example `409` slot unavailable) | The failure is stored and replayed too, so a retry gets the same answer. |
+| Business conflict (`409` slot unavailable, `409` vehicle already booked) | The failure is stored (code and detail) and replayed, so a retry gets the same answer even if the slot has freed up meanwhile; use a new key to try again. |
+| Validation or lookup error (`400`, `403`, `404`, `422`) | Not stored: the key is given back, so the client can correct the request and reuse the same key. |
 | Key expired (default 24 h) | Treated as a new request. |
 
-**Processing summary** (details: `01-system-design.md` section 3.2): validate → idempotency record → loop over free candidate (bay, technician) pairs ordered by policy A14 → one `@Transactional` insert per attempt → the database exclusion constraints reject overlaps → invalidate availability cache keys → respond.
+**Processing summary** (details: `01-system-design.md` sections 3.2 and 4): check the customer exists and owns the vehicle (`404`/`403`) → claim the idempotency key (a retry of a finished request ends here) → validate the time rules and find free candidates (`404`/`409`/`422`) → loop over free (bay, technician) pairs ordered by policy A14, **one short transaction per attempt** that first takes a per-dealership-day advisory lock, inserts the appointment and completes the key → the database exclusion constraints reject any overlap, and the loop moves to the next candidate → respond. (Invalidating the availability cache arrives with the caching step.)
+
+The `Location` header points at `GET /api/v1/appointments/{id}`, which is implemented in the next step.
 
 **Errors**
 

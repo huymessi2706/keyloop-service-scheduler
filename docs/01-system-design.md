@@ -125,8 +125,9 @@ The hard problem: two requests both see the last free slot and both try to take 
 | Layer | Mechanism | Role |
 |---|---|---|
 | 1 (correctness) | PostgreSQL **exclusion constraints** on `(bay_id, time_range)`, `(technician_id, time_range)` and `(vehicle_id, time_range)` for `status = 'CONFIRMED'` | The database *physically refuses* an overlapping row, whatever the application does or however many instances run. |
+| 1b (no pile-up) | A PostgreSQL **advisory lock per dealership and day**, taken at the start of every booking transaction | Concurrent bookings of the same day queue instead of deadlocking on the constraints. Found by measurement, see below. |
 | 2 (behaviour) | Service picks a free candidate pair, inserts, and on a constraint violation tries the next candidate (bounded) | Turns a conflict into a graceful outcome (another pair, or `409`). |
-| 3 (safe retries) | `Idempotency-Key` with a stored request hash and response | A client retry after a timeout never creates a second appointment. |
+| 3 (safe retries) | `Idempotency-Key` with a stored request hash and outcome | A client retry after a timeout never creates a second appointment. |
 | 4 (fast rejection) | Availability pre-check | Avoids useless inserts; **never** relied upon for correctness. |
 
 ### What a lost race looks like (verified by test)
@@ -136,7 +137,15 @@ The hard problem: two requests both see the last free slot and both try to take 
 - `23P01` `exclusion_violation`: the expected refusal, or
 - `40P01` `deadlock_detected`: with several exclusion constraints (bay, technician, vehicle), two concurrent inserts can each wait for the other's uncommitted row; PostgreSQL aborts one as the deadlock victim. The row was **not** written.
 
-Both mean "someone else got there first". The booking service therefore treats both the same way: roll back, take the next candidate pair in a **new** transaction, and answer `409 SLOT_UNAVAILABLE` when candidates run out. (In Spring, `40P01` surfaces as a `PessimisticLockingFailureException` subtype, not a `DataIntegrityViolationException`, so the service catches both families; this will be asserted in the integration tests.) A deadlock victim is also safe to retry because nothing was committed.
+Both mean "someone else got there first". The booking service therefore treats both the same way: roll back, take the next candidate pair in a **new** transaction, and answer `409 SLOT_UNAVAILABLE` when candidates run out. (In Spring, `40P01` surfaces as a `PessimisticLockingFailureException` subtype, not a `DataIntegrityViolationException`, so the classifier looks for the database error inside any wrapper; `BookingConflictsTest` asserts both.) A deadlock victim is also safe to retry because nothing was committed.
+
+### Measured: why the advisory lock exists
+
+The exclusion constraints alone are **correct but slow under contention**. With 12 requests racing for the last free slot, every run produced exactly one booking, but a race took about **38 seconds**: of 199 lost attempts, **177 were deadlock victims** (only 22 were clean `23P01` refusals). Concurrent inserts into three exclusion constraints wait on each other's uncommitted rows and deadlock, and PostgreSQL resolves each deadlock only after `deadlock_timeout` (1 second by default), so each request retried and waited again.
+
+`BookingTransaction.reserve` therefore starts with `pg_advisory_xact_lock(dealershipId * 100000 + localDayNumber)`. Bookings for the same dealership and day queue on that lock (held only for the few milliseconds of the transaction, released automatically at commit) instead of colliding in the database. After the change the same races produced **no deadlocks at all**: every lost attempt is a clean bay, technician or vehicle conflict, and the whole 22-test concurrency suite runs in 17 seconds. `BookingConcurrencyIT` asserts each race finishes within 10 seconds, so a regression shows up as a failing test.
+
+The constraints stay as the final guard (the lock is an optimisation of behaviour, not of correctness), and the deadlock retry stays as a safety net. The cost is that bookings for one dealership and day are serialised; each holds the lock for a very short transaction, and other dealerships and other days are unaffected (decision D18).
 
 ### Why not only optimistic locking (`@Version`)?
 

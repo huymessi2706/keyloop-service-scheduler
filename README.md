@@ -8,7 +8,7 @@ It books a **service bay** and a **qualified technician** for a vehicle, and gua
 | Endpoint | Status |
 |---|---|
 | `GET /api/v1/availability` | implemented |
-| `POST /api/v1/appointments` | planned |
+| `POST /api/v1/appointments` | implemented |
 | `GET /api/v1/appointments/{id}` | planned |
 | `POST /api/v1/appointments/{id}/cancel` | planned |
 
@@ -85,7 +85,7 @@ Every response uses one envelope, `{ "success", "data", "error", "meta" }` (see 
 | Level | Naming | Runs with | What it covers |
 |---|---|---|---|
 | Unit | `*Test` | `mvn test` | Pure business rules (`SlotCalculator`), services with mocked collaborators, controller + error handling through `@WebMvcTest` |
-| Component | `*IT` | `mvn verify` | The real application against real PostgreSQL and Redis (Testcontainers): HTTP in, SQL out, schema constraints, a 12-thread concurrency test |
+| Component | `*IT` | `mvn verify` | The real application against real PostgreSQL and Redis (Testcontainers): HTTP in, SQL out, schema constraints, idempotency, and many concurrent requests racing for the same slot (exactly one wins, no invariant breaks, no deadlock storm) |
 
 All tests run in a JVM whose time zone is `Pacific/Auckland` (set in `pom.xml`), so a bug that depends on the machine's time zone shows up everywhere, not only on one laptop.
 

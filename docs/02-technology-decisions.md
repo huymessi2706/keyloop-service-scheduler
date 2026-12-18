@@ -13,12 +13,13 @@
 - [D8 – API style: REST + OpenAPI (springdoc)](#d8--api-style-rest--openapi-springdoc)
 - [D9 – Testing: JUnit 5, Mockito, Testcontainers (real PostgreSQL)](#d9--testing-junit-5-mockito-testcontainers-real-postgresql)
 - [D10 – Concurrency model: virtual threads for request handling (Java 21)](#d10--concurrency-model-virtual-threads-for-request-handling-java-21)
-- [D11 – Idempotency store: PostgreSQL table](#d11--idempotency-store-postgresql-table)
+- [D11 – Idempotency: a PostgreSQL table, claimed with one atomic statement](#d11--idempotency-a-postgresql-table-claimed-with-one-atomic-statement)
 - [D12 – Observability: Micrometer + OpenTelemetry + structured logs](#d12--observability-micrometer--opentelemetry--structured-logs)
 - [D13 – Packaging and runtime: Docker Compose](#d13--packaging-and-runtime-docker-compose)
 - [D14 – Deployment shape: modular monolith (not microservices)](#d14--deployment-shape-modular-monolith-not-microservices)
 - [D15 – Error handling and response envelope: ApiResponse<T> + one @RestControllerAdvice](#d15--error-handling-and-response-envelope-apiresponset--one-restcontrolleradvice)
 - [D17 – Lombok for constructors and entity accessors](#d17--lombok-for-constructors-and-entity-accessors)
+- [D18 – Serialising same-day bookings with a PostgreSQL advisory lock](#d18--serialising-same-day-bookings-with-a-postgresql-advisory-lock)
 <!-- /toc -->
 
 Each decision lists the chosen option, the alternatives I considered, why I chose it, what it costs me, and when I would revisit it.
@@ -56,7 +57,7 @@ Status: **draft for review**.
 | D. `SERIALIZABLE` isolation + retry | Strongest generic guarantee | Retries needed everywhere, more overhead and false-positive failures |
 | E. Application check, then insert | Easy | **Race condition**; not acceptable |
 
-- **Decision:** A for correctness, plus a bounded retry over candidate pairs in the service. `@Version` is used for status changes (cancel). B/C/D are documented alternatives.
+- **Decision:** A for correctness, plus a bounded retry over candidate pairs in the service and a per-day advisory lock that stops concurrent bookings deadlocking (D18). `@Version` is used for status changes (cancel). B/C/D are documented alternatives.
 - **Trade-off accepted:** tied to PostgreSQL. I consider that acceptable because correctness of a hard invariant is worth more than portability here.
 
 ## D5 – Cache: Redis (availability reads only)
@@ -131,11 +132,17 @@ Status: **draft for review**.
 
 - **Revisit when:** a dependency pins threads badly, or end-to-end non-blocking is required.
 
-## D11 – Idempotency store: PostgreSQL table
+## D11 – Idempotency: a PostgreSQL table, claimed with one atomic statement
 
-- **Alternatives:** Redis.
-- **Why:** the idempotency record must be **durable** and ideally written in the same transaction as the appointment. Redis could lose it (eviction, restart) and cannot take part in the database transaction.
-- **Trade-offs:** extra table and clean-up job for expired keys.
+- **Decision:** the `idempotency_key` table in PostgreSQL, keyed by `(customer_id, key)`. A request **claims** its key with `INSERT ... ON CONFLICT DO NOTHING`; the number of rows inserted (1 or 0) says who is first. The outcome is stored **by reference**: a success points at its appointment, a business failure keeps its error code and detail. A successful booking marks its key complete **in the same transaction** as the appointment insert.
+- **Alternatives:** Redis; a unique-constraint insert that is allowed to fail; storing the whole response body.
+- **Why:**
+  - The record must be durable and take part in the booking transaction. Redis could lose it (eviction, restart) and cannot commit atomically with the appointment.
+  - `ON CONFLICT DO NOTHING` needs no exception: a failed insert aborts a PostgreSQL transaction, which would make the "who is first" check itself fragile.
+  - Storing a reference instead of a response copy means no JSON is serialised in the service layer and the data is never duplicated. The price: replaying a success returns the appointment **as it is now** (for example `CANCELLED` if it was cancelled since), not a frozen copy.
+  - Completing the key in the booking transaction means a slow request whose claim was taken over fails its own `complete` and rolls back, so it cannot create a second appointment.
+- **Crash safety:** an unfinished claim older than 30 seconds is presumed abandoned and can be taken over; finished records expire after 24 hours. Validation errors (400, 403, 404, 422) are not stored and give the key back, so a corrected request can reuse it; only the business conflicts (`SLOT_UNAVAILABLE`, `VEHICLE_ALREADY_BOOKED`) are stored and replayed.
+- **Trade-offs:** an extra table and a clean-up of expired rows (not implemented yet; expired rows are replaced when their key is used again); one more write per booking.
 
 ## D12 – Observability: Micrometer + OpenTelemetry + structured logs
 
@@ -185,3 +192,17 @@ Status: **draft for review**.
   - *Build tooling:* Lombok runs as an annotation processor, configured explicitly in `maven-compiler-plugin` (so it keeps working on newer JDKs, where implicit processors are being phased out), and excluded from the runnable jar. IDEs need annotation processing enabled.
   - *Coverage:* `lombok.config` sets `lombok.addLombokGeneratedAnnotation = true`, which makes JaCoCo ignore generated code. This is standard practice, but it shrinks the denominator: line coverage went from 89.6% to 98.6% mainly because 75 lines of unused generated getters stopped being counted, not because more code is tested.
 - **Revisit when:** the team prefers no code generation, or entities gain real behaviour that generated `equals`/`setters` would undermine.
+
+## D18 – Serialising same-day bookings with a PostgreSQL advisory lock
+
+- **Problem (measured):** exclusion constraints alone give the right answer but, under contention, concurrent inserts deadlock on each other's uncommitted rows, and each deadlock is resolved only after `deadlock_timeout` (1 s). 12 requests racing for one slot took about 38 s, with 177 of 199 lost attempts being deadlock victims.
+- **Decision:** the booking transaction first takes `pg_advisory_xact_lock(dealershipId * 100000 + localDayNumber)`. Bookings for the same dealership and day wait for each other for a few milliseconds instead of deadlocking; the lock is released automatically at commit or rollback.
+- **Alternatives:**
+  - *Lower `deadlock_timeout`* (database setting): hides the cost rather than removing the deadlocks, and is not under the application's control on a managed database.
+  - *`SELECT ... FOR UPDATE` on the bay and technician rows in id order*: portable, but locks more rows for longer and needs the same care to avoid deadlocks.
+  - *`SERIALIZABLE` isolation with retry*: retries everywhere and more aborts.
+  - *Retry only*: what we had; correct but slow.
+  - *Queue per key (for example a Kafka partition per dealership-day)*: scales further, but adds infrastructure this problem does not need.
+- **Why this one:** it removes the cause (concurrent conflicting inserts) rather than the symptom, costs one statement, and keeps the constraints as the final guard, so a bug in the lock can only cost speed, never correctness.
+- **Trade-offs:** bookings for one dealership and day are serialised (each holds the lock for a very short transaction, so this is far from a bottleneck at the scale of a service department); the key is a hash-like number, and a collision between two different days would only cause an unnecessary wait; the mechanism is PostgreSQL-specific.
+- **Revisit when:** a single dealership-day needs more than a few hundred bookings per second; the lock can then be narrowed to the bay or the technician.
