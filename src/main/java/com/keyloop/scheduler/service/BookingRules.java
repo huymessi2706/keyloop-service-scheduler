@@ -3,6 +3,7 @@ package com.keyloop.scheduler.service;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 
@@ -23,6 +24,11 @@ public final class BookingRules {
     /** When and for how long a validated appointment occupies things. */
     public record Timing(Instant start, Instant end, Instant bayRelease, LocalDate date, WorkingHours hours,
                          ZoneId zone) {
+
+        /** The start as the dealership's own clock shows it, for messages a person will read. */
+        public OffsetDateTime startLocal() {
+            return start.atZone(zone).toOffsetDateTime();
+        }
 
         public Instant openAt() {
             return date.atTime(hours.open()).atZone(zone).toInstant();

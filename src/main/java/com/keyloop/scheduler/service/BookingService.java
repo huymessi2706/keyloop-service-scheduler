@@ -94,14 +94,14 @@ public class BookingService {
                     case BAY -> bays.remove(Long.valueOf(bay));
                     case TECHNICIAN -> technicians.remove(Long.valueOf(technician));
                     case VEHICLE -> throw new VehicleAlreadyBookedException("Vehicle " + command.vehicleId()
-                            + " already has an appointment overlapping " + plan.timing().start());
+                            + " already has an appointment overlapping " + plan.timing().startLocal());
                     case TRANSIENT -> pauseBriefly();
                     case NONE -> throw e;
                 }
             }
         }
         throw new SlotUnavailableException("No bay and qualified technician is left for "
-                + plan.timing().start() + ": it was taken by a concurrent request");
+                + plan.timing().startLocal() + ": it was taken by a concurrent request");
     }
 
     /** A short random pause so that two deadlock victims do not collide again in lock step. */

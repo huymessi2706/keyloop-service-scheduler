@@ -50,7 +50,7 @@ public class BookingPlanner {
 
         if (!appointments.findVehicleWindows(command.vehicleId(), timing.start(), timing.end()).isEmpty()) {
             throw new VehicleAlreadyBookedException("Vehicle " + command.vehicleId()
-                    + " already has an appointment overlapping " + timing.start());
+                    + " already has an appointment overlapping " + timing.startLocal());
         }
 
         List<AppointmentWindow> busy = appointments.findConfirmedWindows(command.dealershipId(), timing.openAt(),
@@ -60,7 +60,7 @@ public class BookingPlanner {
                 timing.end());
         if (freeBays.isEmpty() || freeTechnicians.isEmpty()) {
             throw new SlotUnavailableException("No " + (freeBays.isEmpty() ? "bay" : "qualified technician")
-                    + " is free for " + timing.start() + " (" + serviceType.durationMinutes() + " minutes)");
+                    + " is free for " + timing.startLocal() + " (" + serviceType.durationMinutes() + " minutes)");
         }
         return new BookingPlan(timing, freeBays, freeTechnicians);
     }

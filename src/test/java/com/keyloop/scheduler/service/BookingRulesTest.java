@@ -149,4 +149,11 @@ class BookingRulesTest {
                 .isInstanceOf(InvalidBookingRequestException.class).hasMessageContaining("90 days ahead");
         assertThatCode(() -> BookingRules.requireDateInWindow(today, today, 90)).doesNotThrowAnyException();
     }
+
+    @Test
+    void theStartIsShownInTheDealershipsOwnTimeForMessages() {
+        BookingRules.Timing timing = validate("2031-03-03T09:00", FULL_SERVICE);
+
+        assertThat(timing.startLocal().toString()).isEqualTo("2031-03-03T09:00+07:00");
+    }
 }
