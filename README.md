@@ -77,7 +77,8 @@ Every response uses one envelope, `{ "success", "data", "error", "meta" }` (see 
 | `Unit + component tests (needs Docker)` | `mvn verify` | Docker Desktop running |
 
 5. **Docker:** the green arrow in the gutter of `docker-compose.yml` starts the local stack from the IDE (*Services* tool window).
-6. Formatting follows `.editorconfig` (UTF-8, LF, 4 spaces); IntelliJ applies it automatically.
+6. **Lombok:** enable *Settings > Build, Execution, Deployment > Compiler > Annotation Processors > Enable annotation processing* (IntelliJ prompts for it on first import; the Lombok plugin is bundled).
+7. Formatting follows `.editorconfig` (UTF-8, LF, 4 spaces); IntelliJ applies it automatically.
 
 ## Testing strategy
 

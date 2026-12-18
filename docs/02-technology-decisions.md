@@ -18,6 +18,7 @@
 - [D13 – Packaging and runtime: Docker Compose](#d13--packaging-and-runtime-docker-compose)
 - [D14 – Deployment shape: modular monolith (not microservices)](#d14--deployment-shape-modular-monolith-not-microservices)
 - [D15 – Error handling and response envelope: ApiResponse<T> + one @RestControllerAdvice](#d15--error-handling-and-response-envelope-apiresponset--one-restcontrolleradvice)
+- [D17 – Lombok for constructors and entity accessors](#d17--lombok-for-constructors-and-entity-accessors)
 <!-- /toc -->
 
 Each decision lists the chosen option, the alternatives I considered, why I chose it, what it costs me, and when I would revisit it.
@@ -171,3 +172,16 @@ Status: **draft for review**.
   - Wrapping every success adds a few bytes and one level of nesting.
 - **Trade-offs:** exceptions as control flow cost a little performance (negligible here), and the handler is a central file that must stay in sync with the exception hierarchy. One test per mapping prevents drift (`AvailabilityControllerTest`, `GlobalExceptionHandlerTest`).
 - Details: `01-system-design.md`, section 5b.
+
+## D17 – Lombok for constructors and entity accessors
+
+- **Decision:** Lombok removes two kinds of boilerplate. `@RequiredArgsConstructor(access = AccessLevel.PACKAGE)` replaces the hand-written constructors that exist only to inject dependencies (services, controllers). `@Data` replaces the hand-written getters (and adds setters, `equals`, `hashCode`, `toString`) on the JPA entities, together with `@NoArgsConstructor(access = PROTECTED)` for Hibernate. Records, which already have all of this, do not use Lombok.
+- **Why:** less repetitive code to read and maintain, and a widely accepted convention in Spring teams. The package-private constructor access is kept, so tests in the same package can still build a service with `new` and no Spring.
+- **Alternatives:** hand-written constructors and getters (my first choice: no build-time tooling, nothing hidden), or Java records everywhere (impossible for entities).
+- **Risks I accepted, and how each is handled:**
+  - *`@Data` on JPA entities* generates `toString`, `equals` and `hashCode` from every field. Lazy collections (`DealershipEntity.workingHours`, `TechnicianEntity.qualifiedFor`) would throw `LazyInitializationException` as soon as an entity is logged outside its transaction, so both fields are marked `@ToString.Exclude` and `@EqualsAndHashCode.Exclude`. `EntityLazyCollectionsIT` fails if that is ever removed.
+  - *Public setters* weaken the encapsulation the read-only entities had. They are not used by the read side; as the write side arrives, mutation will go through small domain methods rather than setters.
+  - *`equals`/`hashCode` over all fields* is not the ideal identity for an entity (a new entity has a `null` id). Entities are never put in sets or compared by the application, so this is accepted, not relied on.
+  - *Build tooling:* Lombok runs as an annotation processor, configured explicitly in `maven-compiler-plugin` (so it keeps working on newer JDKs, where implicit processors are being phased out), and excluded from the runnable jar. IDEs need annotation processing enabled.
+  - *Coverage:* `lombok.config` sets `lombok.addLombokGeneratedAnnotation = true`, which makes JaCoCo ignore generated code. This is standard practice, but it shrinks the denominator: line coverage went from 89.6% to 98.6% mainly because 75 lines of unused generated getters stopped being counted, not because more code is tested.
+- **Revisit when:** the team prefers no code generation, or entities gain real behaviour that generated `equals`/`setters` would undermine.
