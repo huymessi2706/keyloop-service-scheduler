@@ -22,13 +22,14 @@ Status: **draft for review**. This document designs the **whole** API contract u
 | Topic | Rule |
 |---|---|
 | Base path / versioning | `/api/v1` |
-| Media type | `application/json` (errors: `application/problem+json`, see `01-system-design.md` section 5b) |
+| Media type | `application/json` for success and errors |
+| Envelope | Every response is `ApiResponse<T>`: `{ success, data, error, meta }`. Success has `data` and `meta`; failure has `error` and `meta`. The examples below show the **`data`** member unless stated otherwise. See `01-system-design.md` section 5b. |
 | Date/time | ISO-8601. **Instants carry an offset** (`2026-03-02T09:00:00+07:00`); responses return the same offset as the dealership's zone. Dates are `yyyy-MM-dd` in the **dealership's local time**. |
 | Identifiers | Reference data and customers/vehicles: integers. Appointments: UUID. |
 | Correlation | Client may send `X-Correlation-Id`; the service always returns one (generated if absent) and puts it in logs and error bodies. |
 | Idempotency | `POST /appointments` requires `Idempotency-Key` (1–128 chars, a UUID is recommended). |
-| Validation | Bean Validation on DTOs; business rules in the service layer. |
-| Errors | One format everywhere (RFC 7807). Status/`code` mapping table lives in `01-system-design.md` section 5b. |
+| Validation | Bean Validation on request DTOs (`dto/request`); business rules in the service layer. All invalid fields are reported together. |
+| Errors | One format everywhere (`error.code`, `title`, `detail`, `path`, optional `errors[]`). Status/`code` mapping table lives in `01-system-design.md` section 5b. |
 | Documentation | Code-first with springdoc-openapi; the generated `openapi.yaml` is committed and reviewed as the contract. |
 | Authentication | Out of scope (A12). `customerId` is a request attribute. |
 
@@ -57,10 +58,12 @@ Answers: "At which start times could this service be booked?" The result is **ad
 | `date` | `yyyy-MM-dd` | yes | dealership-local date; not in the past; within the booking window (A9) |
 | `vehicleId` | integer | no | if present, start times where this vehicle already has a confirmed appointment are removed (A10) |
 
-**200 OK**
+**200 OK** (full envelope shown here once; other endpoints show only `data`)
 
 ```json
 {
+  "success": true,
+  "data": {
   "dealershipId": 1,
   "serviceTypeId": 2,
   "date": "2026-03-02",
@@ -72,11 +75,14 @@ Answers: "At which start times could this service be booked?" The result is **ad
     { "startAt": "2026-03-02T08:00:00+07:00", "endAt": "2026-03-02T09:30:00+07:00" },
     { "startAt": "2026-03-02T08:15:00+07:00", "endAt": "2026-03-02T09:45:00+07:00" }
   ]
+  },
+  "meta": { "correlationId": "7f3c...", "timestamp": "2026-03-01T10:15:30Z" }
 }
 ```
 
-- `slots` is an empty array (still `200`) when nothing is free.
-- Response header `X-Cache: HIT | MISS` (visible in the benchmark). Cache key and rules: `01-system-design.md` section 6. Requests with `vehicleId` bypass the shared cache (their result is per-vehicle) and filter the cached result instead.
+- `data.slots` is an empty array (still `200`) when nothing is free.
+- The query parameters are bound to the request DTO `AvailabilityRequest`; the body is built from `AvailabilityResponse` / `SlotResponse`.
+- *(Caching step, not yet implemented: the endpoint currently always reads PostgreSQL.)* Response header `X-Cache: HIT | MISS` (visible in the benchmark). Cache key and rules: `01-system-design.md` section 6. Requests with `vehicleId` bypass the shared cache (their result is per-vehicle) and filter the cached result instead.
 
 **A start time is listed when, for that interval**
 1. It is on a 15-minute boundary in dealership-local time (A7), not in the past, and the whole appointment **including the buffer** fits inside that day's working hours (A6).

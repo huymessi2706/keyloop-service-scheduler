@@ -32,7 +32,7 @@ import org.testcontainers.utility.DockerImageName;
  * exclusion constraints). These guarantees are what the whole booking design rests on.
  */
 @Testcontainers
-class DatabaseInvariantsTest {
+class DatabaseInvariantsIT {
 
     private static final String EXCLUSION_VIOLATION = "23P01";
     private static final String DEADLOCK_DETECTED = "40P01";

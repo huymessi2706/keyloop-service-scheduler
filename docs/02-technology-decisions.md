@@ -8,7 +8,7 @@
 - [D3 – Primary store: PostgreSQL](#d3--primary-store-postgresql)
 - [D4 – How to prevent double booking](#d4--how-to-prevent-double-booking)
 - [D5 – Cache: Redis (availability reads only)](#d5--cache-redis-availability-reads-only)
-- [D6 – Data access: Spring Data JPA + native queries for availability](#d6--data-access-spring-data-jpa--native-queries-for-availability)
+- [D6 – Data access: ORM (Spring Data JPA / Hibernate) for persistence, records for models and responses](#d6--data-access-orm-spring-data-jpa--hibernate-for-persistence-records-for-models-and-responses)
 - [D7 – Schema migrations: Flyway](#d7--schema-migrations-flyway)
 - [D8 – API style: REST + OpenAPI (springdoc)](#d8--api-style-rest--openapi-springdoc)
 - [D9 – Testing: JUnit 5, Mockito, Testcontainers (real PostgreSQL)](#d9--testing-junit-5-mockito-testcontainers-real-postgresql)
@@ -17,7 +17,8 @@
 - [D12 – Observability: Micrometer + OpenTelemetry + structured logs](#d12--observability-micrometer--opentelemetry--structured-logs)
 - [D13 – Packaging and runtime: Docker Compose](#d13--packaging-and-runtime-docker-compose)
 - [D14 – Deployment shape: modular monolith (not microservices)](#d14--deployment-shape-modular-monolith-not-microservices)
-- [D15 – Error handling: one @RestControllerAdvice + RFC 7807 problem details](#d15--error-handling-one-restcontrolleradvice--rfc-7807-problem-details)
+- [D15 – Error handling and response envelope: ApiResponse<T> + one @RestControllerAdvice](#d15--error-handling-and-response-envelope-apiresponset--one-restcontrolleradvice)
+- [D17 – Lombok for constructors and entity accessors](#d17--lombok-for-constructors-and-entity-accessors)
 <!-- /toc -->
 
 Each decision lists the chosen option, the alternatives I considered, why I chose it, what it costs me, and when I would revisit it.
@@ -34,7 +35,7 @@ Status: **draft for review**.
 ## D2 – Architecture: classic 3 layers (controller → service → repository)
 
 - **Alternatives:** hexagonal/ports-and-adapters, CQRS, a single "fat controller".
-- **Why:** the requirement is clear separation of business logic from the web layer; three layers are easy to read, test and review, and map directly to Spring stereotypes. An architecture test (ArchUnit) can enforce the dependency direction *(proposed)*.
+- **Why:** the requirement is clear separation of business logic from the web layer; three layers are easy to read, test and review, and map directly to Spring stereotypes. Packages are **layer-first** (`controller`, `service`, `repository`, `dto/request`, `dto/response`, `model`, `exception`), so tracing a request means walking one folder per layer. An architecture test (ArchUnit) can enforce the dependency direction *(proposed)*.
 - **Trade-offs:** repositories can leak persistence details upward; the service layer can grow into an anemic "god service". Mitigated by small services and a separate `BookingTransaction` bean.
 - **Revisit when:** multiple delivery mechanisms (REST, messaging) or complex domain rules justify hexagonal.
 
@@ -66,12 +67,23 @@ Status: **draft for review**.
 - **Trade-offs:** extra infrastructure and failure mode, eventual consistency (a slot may be shown free for up to the TTL), invalidation complexity.
 - **Revisit when:** measurements show PostgreSQL already meets the latency target. I will benchmark with and without the cache and keep Redis only if the numbers justify it *(proposed)*.
 
-## D6 – Data access: Spring Data JPA + native queries for availability
+## D6 – Data access: ORM (Spring Data JPA / Hibernate) for persistence, records for models and responses
 
-- **Alternatives:** jOOQ, plain `JdbcTemplate`/JDBC, MyBatis.
-- **Why:** JPA speeds up CRUD and gives `@Version`; the few range/overlap queries are written as explicit native SQL, which is clearer and uses PostgreSQL features directly.
-- **Trade-offs:** ORM pitfalls (N+1, lazy loading), and mixing JPA with native SQL needs care.
-- **Revisit when:** most queries become complex SQL, where jOOQ gives type-safe SQL.
+- **Decision:** persistence uses **JPA entities** (`entity/`) with **Spring Data repositories** (`repository/`). **Records** are used only for the immutable domain/read models (`model/`) and the response DTOs (`dto/response/`). A record cannot be an entity (Hibernate needs a non-final class with a no-arg constructor), so the two kinds of class are deliberately separate.
+- **Rules that keep the layers honest:**
+  - Entities never leave the service layer. Services load entities, map them to model records through `mapper/CatalogMapper`, and return the records.
+  - Where a query only needs a few columns, the repository projects **straight into a record** with a JPQL constructor expression (`select new ...AppointmentWindow(...)`), so no entity is built for it.
+  - Associations that the code never traverses stay as plain ids (for example `AppointmentEntity.serviceBayId`). The database already enforces integrity with composite foreign keys and exclusion constraints (docs/03), and plain ids avoid accidental lazy loading.
+  - Where the aggregate really is a graph (a dealership and its weekly schedule, a technician and their qualifications) the entity maps it (`@ElementCollection`, `@ManyToMany`), loaded in one query with `join fetch`.
+  - `ddl-auto: validate`: Flyway owns the schema (D7), and Hibernate refuses to start if an entity disagrees with it.
+- **Why:** one consistent way to access data, standard and well-known tooling, dirty checking and `@Version` for the write side (cancel, booking), and the entity/record split keeps persistence concerns out of the business rules.
+- **Alternatives:** `JdbcClient` or jOOQ for reads with JPA only for writes (my first plan), plain JDBC, MyBatis.
+- **Trade-offs and what I did about them:**
+  - *N+1 queries.* An ORM can quietly turn one request into hundreds of statements. `AvailabilityQueryBudgetIT` fixes a budget (at most 7 statements) and proves the count does not grow with the data.
+  - *Mapping layer.* Entity to record mapping is extra code (`CatalogMapper`).
+  - *Hibernate surprises.* Setting `hibernate.jdbc.time_zone` made Hibernate shift `TIME` columns by the JVM's UTC offset, turning opening hours `08:00-17:00` into `15:00-00:00` on a machine in UTC+7 but not on a UTC CI server. The setting was removed, and every test JVM now runs in `Pacific/Auckland` (neither UTC nor the developer's zone) so a bug of this kind fails everywhere (`CatalogServiceIT` guards it).
+  - *Coverage.* Getters on entities that are not read yet count as uncovered lines.
+- **Revisit when:** most queries become complex reporting SQL, where jOOQ would give type-safe SQL.
 
 ## D7 – Schema migrations: Flyway
 
@@ -82,7 +94,7 @@ Status: **draft for review**.
 ## D8 – API style: REST + OpenAPI (springdoc)
 
 - **Alternatives:** GraphQL, gRPC.
-- **Why:** the brief asks for a RESTful API; the resources (appointments, availability) are naturally resources. OpenAPI doubles as the "client contract" the brief allows. Errors use RFC 7807 (`application/problem+json`).
+- **Why:** the brief asks for a RESTful API; the resources (appointments, availability) are naturally resources. OpenAPI doubles as the "client contract" the brief allows. Every response uses the `ApiResponse<T>` envelope (see D15).
 - **Trade-offs:** over/under-fetching compared with GraphQL; no streaming.
 
 ## D9 – Testing: JUnit 5, Mockito, Testcontainers (real PostgreSQL)
@@ -141,13 +153,35 @@ Status: **draft for review**.
 
 - **Alternatives:** microservices (e.g. separate Scheduling, Catalog, Customer services), serverless functions.
 - **Why:** the scope is one cohesive capability with one hard invariant (no double booking). That invariant is enforced by **one database transaction and constraint**. Splitting bookings, resources and customers into services would turn it into a distributed transaction (saga, compensation, eventual consistency) to protect an invariant that a single PostgreSQL constraint gives us for free. It would add network hops, deployment and observability overhead, and more failure modes, with no scaling benefit at this size.
-- **How the design stays split-ready:** the code is organised in modules with clear boundaries (`catalog`, `scheduling`, `customer`), each with its own controller/service/repository packages, and modules talk through service interfaces, not each other's repositories. The 3-layer rule and the module boundaries are checked by architecture tests *(approved differentiator)*.
+- **How the design stays split-ready:** the service classes are grouped by capability (`CatalogService`, `CustomerService`, `AvailabilityService`, later the booking services) and talk to each other only through those services, never through another capability's repository. Splitting later means moving a capability's controller, service and repository together. Those dependency rules are checked by architecture tests *(approved differentiator)*. Trade-off of the layer-first layout: the capability boundary is a naming and test convention rather than a package boundary.
 - **Trade-offs:** one deployable means the whole service scales and releases together, and a bug in one module can affect all.
 - **Revisit when:** teams need independent release cycles, or a module has very different scaling needs (for example availability reads at much higher volume than bookings). The natural first cut is a read-only availability service.
 
-## D15 – Error handling: one `@RestControllerAdvice` + RFC 7807 problem details
+## D15 – Error handling and response envelope: `ApiResponse<T>` + one `@RestControllerAdvice`
 
-- **Alternatives:** `try/catch` in each controller, returning `Result`/`Either` objects from services, framework default error pages.
-- **Why:** business failures are **unchecked custom exceptions** thrown from the service layer (this also makes `@Transactional` roll back by default). A single `GlobalExceptionHandler` translates every exception into one consistent response, so controllers stay free of error handling and no layer leaks stack traces or SQL. RFC 7807 (`application/problem+json`, Spring's `ProblemDetail`) is a standard clients can rely on.
-- **Trade-offs:** exceptions as control flow cost a little performance (negligible here) and the handler becomes a central file that must be kept in sync with the exception hierarchy. A test per mapping prevents drift.
+- **Alternatives:** RFC 7807 problem details (`application/problem+json`) with plain DTOs on success, `try/catch` in each controller, `Result`/`Either` objects returned by services, framework default error pages.
+- **Decision:** every endpoint, success or failure, answers with the same generic envelope `ApiResponse<T>` (`success`, `data`, `error`, `meta`), where `T` is the endpoint's response DTO. Business failures are **unchecked custom exceptions** thrown from the service layer (so `@Transactional` rolls back by default); a single `GlobalExceptionHandler` translates all of them, and the standard Spring MVC exceptions, into the same envelope.
+- **Why:**
+  - A client parses one shape. A typed client can model `ApiResponse<AvailabilityResponse>` once and reuse it; errors are not a second format.
+  - The controller signature states the contract: `ResponseEntity<ApiResponse<AvailabilityResponse>>`.
+  - `meta.correlationId` ties every response, including successes, to the server log line.
+  - Controllers contain no error handling, and no layer leaks stack traces, SQL or class names.
+- **What it costs, honestly:**
+  - RFC 7807 is a standard with tool and client-library support; the envelope is our own convention. To limit that cost, the error member reuses the RFC's `title` and `detail` names, so migrating is a small change.
+  - `success` duplicates what the HTTP status already says. The HTTP status is still set correctly and is the source of truth.
+  - Wrapping every success adds a few bytes and one level of nesting.
+- **Trade-offs:** exceptions as control flow cost a little performance (negligible here), and the handler is a central file that must stay in sync with the exception hierarchy. One test per mapping prevents drift (`AvailabilityControllerTest`, `GlobalExceptionHandlerTest`).
 - Details: `01-system-design.md`, section 5b.
+
+## D17 – Lombok for constructors and entity accessors
+
+- **Decision:** Lombok removes two kinds of boilerplate. `@RequiredArgsConstructor(access = AccessLevel.PACKAGE)` replaces the hand-written constructors that exist only to inject dependencies (services, controllers). `@Data` replaces the hand-written getters (and adds setters, `equals`, `hashCode`, `toString`) on the JPA entities, together with `@NoArgsConstructor(access = PROTECTED)` for Hibernate. Records, which already have all of this, do not use Lombok.
+- **Why:** less repetitive code to read and maintain, and a widely accepted convention in Spring teams. The package-private constructor access is kept, so tests in the same package can still build a service with `new` and no Spring.
+- **Alternatives:** hand-written constructors and getters (my first choice: no build-time tooling, nothing hidden), or Java records everywhere (impossible for entities).
+- **Risks I accepted, and how each is handled:**
+  - *`@Data` on JPA entities* generates `toString`, `equals` and `hashCode` from every field. Lazy collections (`DealershipEntity.workingHours`, `TechnicianEntity.qualifiedFor`) would throw `LazyInitializationException` as soon as an entity is logged outside its transaction, so both fields are marked `@ToString.Exclude` and `@EqualsAndHashCode.Exclude`. `EntityLazyCollectionsIT` fails if that is ever removed.
+  - *Public setters* weaken the encapsulation the read-only entities had. They are not used by the read side; as the write side arrives, mutation will go through small domain methods rather than setters.
+  - *`equals`/`hashCode` over all fields* is not the ideal identity for an entity (a new entity has a `null` id). Entities are never put in sets or compared by the application, so this is accepted, not relied on.
+  - *Build tooling:* Lombok runs as an annotation processor, configured explicitly in `maven-compiler-plugin` (so it keeps working on newer JDKs, where implicit processors are being phased out), and excluded from the runnable jar. IDEs need annotation processing enabled.
+  - *Coverage:* `lombok.config` sets `lombok.addLombokGeneratedAnnotation = true`, which makes JaCoCo ignore generated code. This is standard practice, but it shrinks the denominator: line coverage went from 89.6% to 98.6% mainly because 75 lines of unused generated getters stopped being counted, not because more code is tested.
+- **Revisit when:** the team prefers no code generation, or entities gain real behaviour that generated `equals`/`setters` would undermine.
