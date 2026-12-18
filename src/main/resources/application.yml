@@ -31,6 +31,8 @@ scheduler:
   booking:
     slot-granularity-minutes: 15              # A7
     max-days-ahead: 90                        # A9
+    idempotency-ttl-hours: 24                 # how long a finished request is remembered
+    idempotency-in-progress-timeout-seconds: 30   # an unfinished claim older than this can be taken over
 
 server:
   shutdown: graceful

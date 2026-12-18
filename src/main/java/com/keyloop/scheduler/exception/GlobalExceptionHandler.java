@@ -25,6 +25,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.ServletWebRequest;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
+import org.springframework.validation.method.ParameterErrors;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
@@ -107,8 +108,14 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             boolean body = invalid.getParameter().hasParameterAnnotation(RequestBody.class);
             return body ? ErrorCode.VALIDATION_FAILED : ErrorCode.INVALID_PARAMETER;
         }
-        if (ex instanceof HandlerMethodValidationException || ex instanceof TypeMismatchException
-                || ex instanceof MissingServletRequestParameterException) {
+        if (ex instanceof HandlerMethodValidationException invalid) {
+            // raised instead of MethodArgumentNotValidException when the method also has constraints on a header,
+            // path variable or request parameter; a problem in the JSON body is still a VALIDATION_FAILED
+            boolean body = invalid.getParameterValidationResults().stream()
+                    .anyMatch(r -> r.getMethodParameter().hasParameterAnnotation(RequestBody.class));
+            return body ? ErrorCode.VALIDATION_FAILED : ErrorCode.INVALID_PARAMETER;
+        }
+        if (ex instanceof TypeMismatchException || ex instanceof MissingServletRequestParameterException) {
             return ErrorCode.INVALID_PARAMETER;
         }
         if (ex instanceof MissingRequestHeaderException) {
@@ -131,9 +138,14 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
                     e.isBindingFailure() ? "has an invalid format" : String.valueOf(e.getDefaultMessage()))));
         } else if (ex instanceof HandlerMethodValidationException invalid) {
             invalid.getParameterValidationResults().forEach(result -> {
-                String name = String.valueOf(result.getMethodParameter().getParameterName());
-                result.getResolvableErrors().forEach(e -> issues.add(new FieldIssue(name,
-                        String.valueOf(e.getDefaultMessage()))));
+                if (result instanceof ParameterErrors errors) {          // an object (the JSON body): name the field
+                    errors.getFieldErrors().forEach(e -> issues.add(new FieldIssue(e.getField(),
+                            String.valueOf(e.getDefaultMessage()))));
+                } else {                                                 // a single value (header, path, parameter)
+                    String name = String.valueOf(result.getMethodParameter().getParameterName());
+                    result.getResolvableErrors().forEach(e -> issues.add(new FieldIssue(name,
+                            String.valueOf(e.getDefaultMessage()))));
+                }
             });
         } else if (ex instanceof MethodArgumentTypeMismatchException mismatch) {
             issues.add(new FieldIssue(mismatch.getName(), "has an invalid format"));

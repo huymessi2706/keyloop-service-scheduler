@@ -12,7 +12,6 @@ import org.springframework.transaction.annotation.Transactional;
 import com.keyloop.scheduler.model.Dealership;
 import com.keyloop.scheduler.model.ServiceType;
 import com.keyloop.scheduler.model.WorkingHours;
-import com.keyloop.scheduler.exception.InvalidBookingRequestException;
 import com.keyloop.scheduler.exception.ServiceNotAvailableAtDealershipException;
 import com.keyloop.scheduler.config.BookingProperties;
 import com.keyloop.scheduler.repository.AppointmentRepository;
@@ -76,14 +75,8 @@ public class AvailabilityService {
 
     /** "Today" is the dealership's local date, not the server's (A5, A9). */
     private void validateDate(LocalDate date, Dealership dealership) {
-        LocalDate today = LocalDate.now(clock.withZone(dealership.timeZone()));
-        if (date.isBefore(today)) {
-            throw new InvalidBookingRequestException("The date " + date + " is in the past");
-        }
-        if (date.isAfter(today.plusDays(properties.maxDaysAhead()))) {
-            throw new InvalidBookingRequestException("The date " + date + " is more than "
-                    + properties.maxDaysAhead() + " days ahead");
-        }
+        BookingRules.requireDateInWindow(date, LocalDate.now(clock.withZone(dealership.timeZone())),
+                properties.maxDaysAhead());
     }
 
     private Availability result(Dealership dealership, ServiceType serviceType, LocalDate date, List<Slot> slots) {

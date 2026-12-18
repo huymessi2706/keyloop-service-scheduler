@@ -66,7 +66,7 @@ class AvailabilityServiceTest {
     }
 
     private AvailabilityService newService(Clock clock) {
-        return new AvailabilityService(catalog, customers, appointments, new BookingProperties(15, 90), clock);
+        return new AvailabilityService(catalog, customers, appointments, new BookingProperties(15, 90, 24, 30), clock);
     }
 
     private void givenDealershipAndService() {
