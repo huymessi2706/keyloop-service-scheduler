@@ -34,6 +34,12 @@ scheduler:
     idempotency-ttl-hours: 24                 # how long a finished request is remembered
     idempotency-in-progress-timeout-seconds: 30   # an unfinished claim older than this can be taken over
 
+springdoc:
+  writer-with-order-by-keys: true      # a stable document, so the committed docs/openapi.yaml can be compared with it
+  swagger-ui:
+    path: /swagger-ui.html
+    tags-sorter: alpha
+
 server:
   shutdown: graceful
 
