@@ -1,6 +1,6 @@
 # 04 – API Design
 
-Status: **draft for review**. This document designs the **whole** API contract up front. Implementation happens one endpoint at a time, each finished with its tests before the next one starts (see section 9).
+Status: **final for submission**. The status column in section 2 says which endpoints are implemented; the generated contract is [openapi.yaml](openapi.yaml). Endpoints marked *designed* are documented but not built.
 
 <!-- toc -->
 ## Contents
@@ -11,10 +11,10 @@ Status: **draft for review**. This document designs the **whole** API contract u
 - [4. POST /api/v1/appointments](#4-post-apiv1appointments)
 - [5. GET /api/v1/appointments/{id}](#5-get-apiv1appointmentsid)
 - [6. POST /api/v1/appointments/{id}/cancel](#6-post-apiv1appointmentsidcancel)
-- [7. P2 endpoints (only if time allows)](#7-p2-endpoints-only-if-time-allows)
+- [7. List and catalogue endpoints](#7-list-and-catalogue-endpoints)
 - [8. Cross-cutting API behaviour](#8-cross-cutting-api-behaviour)
 - [9. Implementation order and definition of done](#9-implementation-order-and-definition-of-done)
-- [10. Open points for your review](#10-open-points-for-your-review)
+- [10. Decisions taken](#10-decisions-taken)
 <!-- /toc -->
 
 ## 1. Conventions
@@ -35,15 +35,15 @@ Status: **draft for review**. This document designs the **whole** API contract u
 
 ## 2. Endpoint overview
 
-| # | Method and path | Purpose | Priority |
+| # | Method and path | Purpose | Status |
 |---|---|---|---|
-| 1 | `GET /api/v1/availability` | Free start times for a service at a dealership on a date | **P1** |
-| 2 | `POST /api/v1/appointments` | Book an appointment (assigns bay and technician) | **P1** |
-| 3 | `GET /api/v1/appointments/{id}` | Read one appointment | **P1** |
-| 4 | `POST /api/v1/appointments/{id}/cancel` | Cancel an appointment and free the resources | **P1** |
-| 5 | `GET /api/v1/appointments?customerId&status&from&to&page&size` | List a customer's appointments | P2 (if time allows) |
-| 6 | `GET /api/v1/dealerships`, `GET /api/v1/service-types` | Read-only catalogue for the test harness and demo | P2 |
-| 7 | `/actuator/health`, `/actuator/prometheus`, `/v3/api-docs`, `/swagger-ui.html` | Operations and documentation | P1 |
+| 1 | `GET /api/v1/availability` | Free start times for a service at a dealership on a date | **implemented** |
+| 2 | `POST /api/v1/appointments` | Book an appointment (assigns bay and technician) | **implemented** |
+| 3 | `GET /api/v1/appointments/{id}` | Read one appointment | **implemented** |
+| 4 | `POST /api/v1/appointments/{id}/cancel` | Cancel an appointment and free the resources | designed, not implemented |
+| 5 | `GET /api/v1/appointments?customerId&status&from&to&page&size` | List a customer's appointments | designed, not implemented |
+| 6 | `GET /api/v1/dealerships`, `GET /api/v1/service-types` | Read-only catalogue | designed, not implemented |
+| 7 | `/actuator/health`, `/actuator/prometheus`, `/v3/api-docs`, `/swagger-ui.html` | Operations and documentation | **implemented** |
 
 ## 3. `GET /api/v1/availability`
 
@@ -82,7 +82,7 @@ Answers: "At which start times could this service be booked?" The result is **ad
 
 - `data.slots` is an empty array (still `200`) when nothing is free.
 - The query parameters are bound to the request DTO `AvailabilityRequest`; the body is built from `AvailabilityResponse` / `SlotResponse`.
-- *(Caching step, not yet implemented: the endpoint currently always reads PostgreSQL.)* Response header `X-Cache: HIT | MISS` (visible in the benchmark). Cache key and rules: `01-system-design.md` section 6. Requests with `vehicleId` bypass the shared cache (their result is per-vehicle) and filter the cached result instead.
+- There is no cache: the endpoint always reads PostgreSQL (see `01-system-design.md` section 6). The response carries `Cache-Control: no-store`.
 
 **A start time is listed when, for that interval**
 1. It is on a 15-minute boundary in dealership-local time (A7), not in the past, and the whole appointment **including the buffer** fits inside that day's working hours (A6).
@@ -194,6 +194,8 @@ curl -X POST http://localhost:8080/api/v1/appointments -H "Content-Type: applica
 
 ## 6. `POST /api/v1/appointments/{id}/cancel`
 
+*Status: designed, **not implemented**. It is outside the three requirements of the brief; the `version` column it relies on already exists.*
+
 An **action resource** rather than `DELETE`, because the record is **kept** with status `CANCELLED` for audit (the exclusion constraints ignore it, so both resources become free at once).
 
 - **Body:** none (an optional `reason` may be added later).
@@ -202,13 +204,14 @@ An **action resource** rather than `DELETE`, because the record is **kept** with
 - **409** `APPOINTMENT_STATE_INVALID` if the appointment has already started or finished (it can no longer be cancelled).
 - **404** if it does not exist.
 - Concurrent cancels are guarded by `@Version`. On `OptimisticLockingFailureException` the service re-reads once; if it still conflicts, `409` `CONCURRENT_MODIFICATION`.
-- After commit, the availability cache keys for that dealership and date are invalidated.
 
 ```
 curl -X POST http://localhost:8080/api/v1/appointments/6b0c3d8e-6c5a-4a8e-9c0e-0a6b7d3f2a11/cancel
 ```
 
-## 7. P2 endpoints (only if time allows)
+## 7. List and catalogue endpoints
+
+*Status: designed, **not implemented**.*
 
 - `GET /api/v1/appointments?customerId=10&status=CONFIRMED&from=...&to=...&page=0&size=20` – paginated, newest first, served by `idx_appointment_customer`. `size` is capped (max 100).
 - `GET /api/v1/dealerships`, `GET /api/v1/service-types` – read-only lists so a reviewer can discover valid ids from Swagger UI.
@@ -218,34 +221,32 @@ curl -X POST http://localhost:8080/api/v1/appointments/6b0c3d8e-6c5a-4a8e-9c0e-0
 | Concern | Decision |
 |---|---|
 | Timeouts | Server-side statement timeout on queries; connection acquisition timeout short, returning `503` instead of queuing indefinitely (see D10). |
-| Caching headers | Availability: `Cache-Control: no-store` towards clients (server-side Redis is the cache) and `X-Cache` for diagnostics. |
+| Caching headers | `Cache-Control: no-store` on responses; there is no server-side cache. |
 | Rate limiting | Not implemented; documented as future work (`429` with `Retry-After`). |
 | Backward compatibility | Additive changes only within `/v1`; breaking changes go to `/v2`. |
 | Security headers / CORS | Defaults; CORS closed by default. |
 
 ## 9. Implementation order and definition of done
 
-Endpoints are built **one at a time**; each must meet the definition of done and be reviewed before the next begins.
+Endpoints were built **one at a time**; each met the definition of done and was reviewed before the next began.
 
-| Step | Endpoint | Main things it proves |
-|---|---|---|
-| 1 | `GET /availability` | working hours and time zones, busy-interval logic, no-slot cases, cache (later step) |
-| 2 | `POST /appointments` | exclusion constraints, retry over candidate pairs, idempotency, **the concurrency test** |
-| 3 | `GET /appointments/{id}` | mapping, 404 |
-| 4 | `POST /appointments/{id}/cancel` | `@Version`, idempotent cancel, slot becomes free again |
-| 5 | P2 endpoints | only if time allows |
+| Step | Endpoint | Main things it proves | Status |
+|---|---|---|---|
+| 1 | `GET /availability` | working hours and time zones, busy-interval logic, no-slot cases | done |
+| 2 | `POST /appointments` | exclusion constraints, retry over candidate pairs, idempotency, **the concurrency tests** | done |
+| 3 | `GET /appointments/{id}` | mapping, 404, the `Location` header leads somewhere | done |
+| 4 | `POST /appointments/{id}/cancel` | `@Version`, idempotent cancel, the slot becomes free again | not done |
 
 **Definition of done for each endpoint**
 - Unit tests for the service logic (Mockito where the layer needs it).
 - `@WebMvcTest` tests for the controller, including **every error mapping** it can produce.
-- Integration tests with Testcontainers (real PostgreSQL, real Flyway migrations).
-- OpenAPI updated and a cURL example in the README.
-- Mutation-testing score checked for the core logic of that endpoint.
-- A short entry in the AI collaboration log: what the AI proposed, what I changed, how I verified it.
+- Component tests with Testcontainers (real PostgreSQL, real Flyway migrations).
+- OpenAPI contract up to date (a test enforces it) and a cURL example in the README.
+- Deliberately breaking the core logic must make a test fail (done by hand, 9 mutations in total).
 
-## 10. Open points for your review
+## 10. Decisions taken
 
-1. Cancel is a `POST .../cancel` (record kept), and cancelling twice returns `200`. Agree?
-2. A replayed idempotent request returns the **original status** (201) with `Idempotent-Replayed: true`. Agree, or prefer `200` on replays?
-3. `VEHICLE_NOT_OWNED` returns `403`. Because vehicle ids are sequential, a `403` reveals that the vehicle exists; with real authentication a production system may prefer `404` to avoid enumeration. Decision recorded: `403` for now.
-4. Are the P2 endpoints (list, catalogue) worth keeping in scope?
+1. The vehicle-not-owned error is `403 VEHICLE_NOT_OWNED`. Because vehicle ids are sequential, a `403` reveals that the vehicle exists; with real authentication a production system may prefer `404` to avoid enumeration.
+2. A replayed idempotent request returns the appointment again with `201` and `Idempotent-Replayed: true`, showing its **current** state.
+3. Cancel, the list endpoint and the catalogue endpoints stay as designs: they are not among the three requirements of the brief.
+

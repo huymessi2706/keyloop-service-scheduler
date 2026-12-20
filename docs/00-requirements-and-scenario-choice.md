@@ -30,7 +30,7 @@ I chose the **backend** layer: REST API + PostgreSQL, with the client replaced b
 - FR1 – Request an appointment for a *vehicle*, *service type*, *dealership* at a *desired start time*.
 - FR2 – Before confirming, check in real time that, for the **whole service duration**, there is at least one free **ServiceBay** *and* one free, **qualified Technician**.
 - FR3 – On success, persist an **Appointment** linking customer, vehicle, technician and service bay. On failure, persist nothing and return a precise reason.
-- FR4 (supporting) – Query availability for a service type on a date; read and cancel an appointment (cancellation frees both resources).
+- FR4 (supporting) – Query availability for a service type on a date, and read an appointment. (Cancelling, which would free both resources, is designed in `04-api-design.md` but not implemented.)
 
 **Non-functional (from "Build for the Future")**
 
@@ -59,7 +59,7 @@ The brief says to make reasonable assumptions and document them. Each one has an
 | A10 | Same vehicle twice? | A vehicle cannot have two overlapping confirmed appointments (physically impossible). Enforced like the resource constraints. |
 | A11 | Technician absences / breaks | Out of scope for the baseline. The model can express them later as "blocked intervals". |
 | A12 | Authentication | Out of scope. `customerId` is a request attribute; in production it would come from a verified token. Until then it is treated as the caller identity, so booking a vehicle that belongs to someone else returns `403 VEHICLE_NOT_OWNED`. |
-| A13 | Cancel / reschedule | Cancel is supported (status `CANCELLED` releases both resources). Reschedule = cancel + book and is future work. |
+| A13 | Cancel / reschedule | The model supports cancellation (status `CANCELLED` releases both resources, because the constraints ignore cancelled rows) but the cancel endpoint is **not implemented**. Reschedule = cancel + book and is future work. |
 | A14 | Assignment policy | Among free candidates, choose the technician with the **fewest confirmed minutes that day** (spreads load); bay by lowest id (deterministic). |
 
 ## 4. Explicitly out of scope

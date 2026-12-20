@@ -1,0 +1,62 @@
+### Requests for the IntelliJ IDEA HTTP client (Tools > HTTP Client), runnable against a local instance.
+### Sample data: dealership 1 = Saigon (Mon-Sat 08:00-17:00, +07:00), service type 2 = full service (90 min + 15 min bay buffer),
+### customer 1 owns vehicles 1 and 2, customer 2 owns vehicle 3, customer 3 owns vehicle 4.
+### Set @date to a Monday-Saturday within the next 90 days.
+
+@host = http://localhost:8080
+@date = 2026-12-21
+
+### 1. Which start times are free?
+GET {{host}}/api/v1/availability?dealershipId=1&serviceTypeId=2&date={{date}}
+
+### 2. The same, for one vehicle (times where the vehicle is already booked are left out)
+GET {{host}}/api/v1/availability?dealershipId=1&serviceTypeId=2&date={{date}}&vehicleId=2
+
+### 3. Book an appointment (run it twice: the second answer is the same appointment, with Idempotent-Replayed: true)
+POST {{host}}/api/v1/appointments
+Content-Type: application/json
+Idempotency-Key: demo-1
+
+{
+  "customerId": 1,
+  "vehicleId": 2,
+  "dealershipId": 1,
+  "serviceTypeId": 2,
+  "startAt": "{{date}}T09:00:00+07:00"
+}
+
+### 4. Read an appointment back (paste the id from the response above)
+GET {{host}}/api/v1/appointments/00000000-0000-0000-0000-000000000000
+
+### 5. Same key, different request: 422 IDEMPOTENCY_KEY_REUSED
+POST {{host}}/api/v1/appointments
+Content-Type: application/json
+Idempotency-Key: demo-1
+
+{ "customerId": 1, "vehicleId": 2, "dealershipId": 1, "serviceTypeId": 2, "startAt": "{{date}}T13:00:00+07:00" }
+
+### 6. Someone else's vehicle (vehicle 3 belongs to customer 2): 403 VEHICLE_NOT_OWNED
+POST {{host}}/api/v1/appointments
+Content-Type: application/json
+Idempotency-Key: demo-2
+
+{ "customerId": 1, "vehicleId": 3, "dealershipId": 1, "serviceTypeId": 2, "startAt": "{{date}}T09:00:00+07:00" }
+
+### 7. Not on a 15-minute boundary: 422 INVALID_BOOKING_REQUEST
+POST {{host}}/api/v1/appointments
+Content-Type: application/json
+Idempotency-Key: demo-3
+
+{ "customerId": 1, "vehicleId": 1, "dealershipId": 1, "serviceTypeId": 2, "startAt": "{{date}}T09:10:00+07:00" }
+
+### 8. No Idempotency-Key header: 400 MISSING_HEADER
+POST {{host}}/api/v1/appointments
+Content-Type: application/json
+
+{ "customerId": 1, "vehicleId": 1, "dealershipId": 1, "serviceTypeId": 2, "startAt": "{{date}}T09:00:00+07:00" }
+
+### 9. Metrics and health
+GET {{host}}/actuator/prometheus
+
+###
+GET {{host}}/actuator/health/readiness

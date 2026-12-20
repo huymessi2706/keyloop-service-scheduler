@@ -1,10 +1,11 @@
 # 01 – System Design
 
-Status: **draft for review**. Items marked *(proposed)* are pending approval and are not yet part of the baseline.
+Status: **final for submission**. Section 0 says what is implemented and what is future work; every other section describes the implemented system unless it says otherwise.
 
 <!-- toc -->
 ## Contents
 
+- [0. What is implemented](#0-what-is-implemented)
 - [1. Architecture diagram](#1-architecture-diagram)
 - [2. Components and responsibilities](#2-components-and-responsibilities)
 - [2b. Package structure](#2b-package-structure)
@@ -12,35 +13,45 @@ Status: **draft for review**. Items marked *(proposed)* are pending approval and
 - [4. Concurrency strategy – defence in depth](#4-concurrency-strategy--defence-in-depth)
 - [5. Transaction management rules (@Transactional)](#5-transaction-management-rules-transactional)
 - [5b. Error handling – GlobalExceptionHandler](#5b-error-handling--globalexceptionhandler)
-- [6. Caching design (Redis)](#6-caching-design-redis)
+- [6. Future work: an availability cache (considered, not implemented)](#6-future-work-an-availability-cache-considered-not-implemented)
 - [7. Failure modes](#7-failure-modes)
 - [8. Observability](#8-observability)
 - [9. Scalability and future evolution](#9-scalability-and-future-evolution)
-- [10. Approved differentiators](#10-approved-differentiators)
+- [10. Differentiators: what was planned and what was done](#10-differentiators-what-was-planned-and-what-was-done)
 - [10b. Deployment shape](#10b-deployment-shape)
 - [11. How GenAI was used in the design phase](#11-how-genai-was-used-in-the-design-phase)
 <!-- /toc -->
+
+## 0. What is implemented
+
+| Area | Status |
+|---|---|
+| `GET /availability`, `POST /appointments` (with idempotency), `GET /appointments/{id}` | **implemented** and tested |
+| No double booking under concurrency (exclusion constraints, advisory lock, retry loop) | **implemented**, proven by `BookingConcurrencyIT` |
+| OpenAPI contract and Swagger UI, with a test that keeps the committed copy true | **implemented** |
+| Correlation ids, business and platform metrics, health probes | **implemented** |
+| CI with unit tests, build, component tests and a published image | **implemented** |
+| `POST /appointments/{id}/cancel`, list and catalogue endpoints | designed in `04-api-design.md`, **not implemented** |
+| Availability cache (Redis) | considered and **dropped** (section 6) |
+| Distributed tracing, JSON logs, dashboards, transactional outbox, authentication, rate limiting | **future work** |
 
 ## 1. Architecture diagram
 
 ```mermaid
 flowchart LR
-    Client["Client / test harness<br/>(Swagger UI, cURL, k6)"] -->|HTTPS JSON| API
+    Client["Client / test harness<br/>(Swagger UI, cURL, IntelliJ HTTP client)"] -->|HTTP JSON| API
 
     subgraph Service["Scheduler service (Spring Boot, stateless, N instances)"]
-        API["Controller layer<br/>validation, DTO mapping,<br/>HTTP status, `ApiResponse` envelope"]
-        SVC["Service layer<br/>business rules, @Transactional,<br/>assignment policy, idempotency"]
-        REPO["Repository layer<br/>Spring Data JPA + native queries"]
-        CACHE["Availability cache adapter"]
+        API["Controller layer<br/>request DTO validation,<br/>HTTP status, ApiResponse envelope"]
+        SVC["Service layer<br/>business rules, transaction boundaries,<br/>assignment policy, idempotency"]
+        REPO["Repository layer<br/>Spring Data JPA (entities)"]
         API --> SVC
         SVC --> REPO
-        SVC --> CACHE
     end
 
-    REPO -->|JDBC / HikariCP| PG[("PostgreSQL<br/>source of truth<br/>exclusion constraints")]
-    CACHE -->|short TTL| REDIS[("Redis<br/>availability cache only")]
+    REPO -->|JDBC / HikariCP| PG[("PostgreSQL<br/>source of truth<br/>exclusion constraints, advisory lock")]
 
-    Service -.->|metrics, traces, JSON logs| OBS["Observability<br/>Prometheus / OpenTelemetry"]
+    Service -.->|metrics, correlation-id logs, health| OBS["Prometheus scrape<br/>/actuator/prometheus"]
 ```
 
 ## 2. Components and responsibilities
@@ -49,10 +60,9 @@ flowchart LR
 |---|---|---|
 | Controller | Bind and validate the request DTO, call the service, wrap the result in `ApiResponse<T>`, read `Idempotency-Key` | Contain business rules or touch repositories |
 | Service | Business rules (working hours, qualification, assignment), transaction boundaries, retry orchestration, idempotency | Know about HTTP or JSON |
-| Repository | Persistence and queries, including the native availability queries | Contain business decisions |
-| Availability cache | Cache computed free windows; invalidate on booking/cancel | Be trusted for correctness |
+| Repository | Persistence and queries | Contain business decisions |
 | PostgreSQL | **Source of truth** and final arbiter of "no double booking" | – |
-| Redis | Reduce read load for `GET /availability` | Decide whether a booking is allowed |
+| Metrics and logs | Show what the service is doing, and how often concurrent requests collide | Affect behaviour |
 
 ## 2b. Package structure
 
@@ -79,44 +89,49 @@ Dependency direction: `controller -> service -> repository`. **Entities never le
 
 ### 3.1 Check availability (read path)
 
-1. `GET /availability?dealershipId&serviceTypeId&date` reaches the controller.
-2. Service looks for `availability:{dealership}:{serviceType}:{date}` in Redis.
-3. **Hit** → return. **Miss** → compute free windows from PostgreSQL, store with a short TTL (e.g. 30 s), return.
-4. The response is *advisory*: it can be slightly stale, so a booking always re-validates against the database.
+1. `GET /availability` is bound to a request DTO and validated (all invalid fields are reported together).
+2. The service loads the dealership with its weekly schedule, the service type, the candidate bays and qualified technicians, and the confirmed appointments of that day (7 SQL statements at most, asserted by a test).
+3. The pure `SlotCalculator` decides which aligned start times fit the working hours, the bay buffer, the existing bookings and, optionally, the vehicle's own bookings.
+4. The answer is *advisory*: someone may book between this answer and the customer's click, so booking re-validates against the database.
 
 ### 3.2 Book an appointment (write path)
 
 ```mermaid
 sequenceDiagram
     participant C as Client
-    participant Ctl as Controller
-    participant Orc as BookingService (orchestrator, no tx)
-    participant Tx as BookingTransaction (@Transactional)
+    participant Ctl as AppointmentController
+    participant Svc as BookingService (no transaction)
+    participant Idem as IdempotencyService
+    participant Plan as BookingPlanner
+    participant Tx as BookingTransaction
     participant DB as PostgreSQL
-    participant R as Redis
 
-    C->>Ctl: POST /appointments (Idempotency-Key)
-    Ctl->>Orc: book(command)
-    Orc->>DB: look up idempotency key
-    alt key already completed
-        Orc-->>C: 200/201 stored response (replay)
-    else new key
-        loop up to N candidate (bay, technician) pairs
-            Orc->>Tx: tryReserve(command, candidate)
-            Tx->>DB: INSERT appointment (CONFIRMED)
-            alt exclusion constraint violated
-                DB-->>Tx: 23P01 conflict
-                Tx-->>Orc: rolled back (RuntimeException)
-            else inserted
-                Tx-->>Orc: committed
+    C->>Ctl: POST /appointments (Idempotency-Key, JSON)
+    Ctl->>Svc: book(key, command)
+    Svc->>DB: customer exists, vehicle belongs to them? (404 / 403)
+    Svc->>Idem: begin(customer, key, request hash)
+    Idem->>DB: INSERT ... ON CONFLICT DO NOTHING (claim the key)
+    alt the same request already finished
+        Svc-->>C: replay the stored outcome (201, or the stored 409)
+    else first time
+        Svc->>Plan: plan(command)
+        Plan->>DB: read: validate time rules, find free bays and technicians
+        loop until a pair is accepted (bounded)
+            Svc->>Tx: reserve(bay, technician)
+            Tx->>DB: advisory lock (dealership, local day)
+            Tx->>DB: INSERT appointment + mark the key complete (one transaction)
+            alt an exclusion constraint refuses
+                DB-->>Tx: conflict: transaction rolled back
+                Tx-->>Svc: exception: drop that resource, try the next
+            else accepted
+                Tx-->>Svc: committed
             end
         end
-        Orc->>R: invalidate availability keys for that dealership + date
-        Orc-->>C: 201 Created / 409 Conflict
+        Svc-->>C: 201 Created, or 409 Conflict (stored for retries)
     end
 ```
 
-Why the retry loop is **outside** the transaction is explained in §5.
+Why the retry loop is **outside** the transaction is explained in section 5.
 
 ## 4. Concurrency strategy – defence in depth
 
@@ -162,7 +177,7 @@ The constraints stay as the final guard (the lock is an optimisation of behaviou
 3. `@Transactional` works on **public** methods called from another bean, and only for beans created by Spring.
 4. In PostgreSQL, after an error the current transaction is **aborted**; further statements fail. So a retry cannot happen *inside* the same transaction. It must happen outside, which is exactly what the orchestrator/transaction split achieves.
 5. Use `saveAndFlush` (or an explicit flush) so a constraint violation surfaces inside the method rather than at commit time.
-6. Keep transactions short: **no remote calls, no Redis calls, no sleeping** inside them.
+6. Keep transactions short: **no remote calls, no sleeping** inside them.
 7. Read-only queries use `@Transactional(readOnly = true)`.
 
 ## 5b. Error handling – `GlobalExceptionHandler`
@@ -235,55 +250,81 @@ Every endpoint answers with the same envelope; `T` is the endpoint's response DT
 4. **Every response carries `meta.correlationId`** (also the `X-Correlation-Id` header), matching the log lines.
 5. **One test per mapping** (`@WebMvcTest`): each exception yields the documented status, `code` and body.
 
-## 6. Caching design (Redis)
+## 6. Future work: an availability cache (considered, not implemented)
 
-- **Purpose:** absorb the read-heavy availability endpoint. It is an optimisation, not a source of truth.
-- **Key:** `availability:{dealershipId}:{serviceTypeId}:{yyyy-MM-dd}`; **TTL:** 30 s (configurable).
-- **Invalidation:** after a successful booking or cancellation, delete the keys for that dealership and date. The TTL bounds staleness if invalidation is missed.
-- **Stampede protection:** a short per-key lock (or single flight) so one request recomputes while others wait.
-- **Failure mode:** if Redis is down, the service falls back to PostgreSQL (and records a metric). The booking path does not depend on Redis at all.
-- **Consequence:** a client may be shown a slot that was just taken. The booking then returns `409` with a clear message. This is an accepted, documented trade-off.
+The first plan used Redis to speed up `GET /availability`. It was **dropped** because it is not needed: the endpoint needs at most 7 SQL statements, and that number does not grow with the amount of data (`AvailabilityQueryBudgetIT`). A cache would also add a case this service does not otherwise have, a slot shown as free that was just taken, and infrastructure and invalidation to get right.
+
+If measurements ever show that the database is the bottleneck for reads, the design is: Redis shared across instances, key `availability:{dealershipId}:{serviceTypeId}:{date}`, a 30 s TTL, keys deleted after a booking or cancellation, and a fall-back to PostgreSQL when Redis is down. The cache would be strictly advisory, because only PostgreSQL may decide a booking.
 
 ## 7. Failure modes
 
 | Failure | Behaviour |
 |---|---|
-| Two clients book the last slot | One `201`, the other `409` (verified by a concurrency test). |
-| Client times out and retries | Same `Idempotency-Key` returns the original result. |
-| Redis unavailable | Availability degrades to database queries; booking unaffected. |
-| App crashes mid-booking | Transaction rolls back; nothing is partially written. |
-| Database unavailable | `503` with a stable error body; health check fails. |
+| Two clients book the last slot | One `201`, the other `409 SLOT_UNAVAILABLE` (verified by `BookingConcurrencyIT`). |
+| Many clients race for one slot | Exactly one booking; the others get `409`; no deadlock storm (each race must finish within 10 s in the test). |
+| Client times out and retries | The same `Idempotency-Key` returns the original appointment (or the stored `409`). |
+| The same key arrives twice at once | One request does the work; the other gets `409 REQUEST_IN_PROGRESS` and can retry. |
+| App crashes mid-booking | The transaction rolls back, so nothing is half-written; the unfinished key claim is taken over after 30 s. |
+| A request runs so long that its key claim was taken over | Its own `complete` fails, its transaction rolls back, and it cannot create a second appointment. |
+| Deadlock victim inside PostgreSQL | Nothing was written; the attempt is retried (bounded). With the advisory lock this should not happen. |
+| Database or connection pool unavailable | `503` with `Retry-After`; the readiness probe fails. |
 
 ## 8. Observability
 
-- **Logs:** structured JSON, with a `correlationId` (from `X-Correlation-Id` or generated) in the MDC.
-- **Metrics (Micrometer → Prometheus):** `booking.attempts`, `booking.conflicts`, `booking.success`, booking latency histogram, availability cache hit ratio, DB pool usage.
-- **Traces:** OpenTelemetry spans around controller, service, repository and Redis calls.
-- **Health:** `/actuator/health` (DB, Redis), liveness and readiness probes.
+- **Logs:** one line per event, each carrying the request's correlation id (taken from a safe `X-Correlation-Id` or generated); 4xx are logged as one line, 5xx with the stack trace. The correlation id is also in the response header and in `meta.correlationId`, so a client report can be matched to the server log.
+- **Business metrics (Micrometer, Prometheus):**
+  - `scheduler_bookings_total{outcome}`: created, replayed, slot_unavailable, vehicle_already_booked, invalid_booking_request, and so on;
+  - `scheduler_booking_duration_seconds{outcome}`;
+  - `scheduler_booking_conflicts_total{kind}`: bay, technician, vehicle, transient. This shows how often concurrent requests collide, which is the first thing to look at under load, and it is how the deadlock problem of section 4 would show up in production.
+- **Platform metrics from Spring Boot:** HTTP latency and counts, the connection pool (`hikaricp_*`), JVM and GC.
+- **Health:** `/actuator/health/liveness` and `/actuator/health/readiness` (the database is part of readiness).
+- **Not implemented:** distributed tracing (OpenTelemetry), JSON log format, dashboards and alerts. With a single deployable service, traces would add little yet.
+- **Security note:** the metrics and health endpoints are open in this demo. In production they belong on a separate management port behind authentication.
 
 ## 9. Scalability and future evolution
 
 - Stateless service tier scales horizontally; correctness lives in the database.
-- Reads can move to replicas; availability can be partitioned by dealership.
+- Reads can move to replicas; availability can be partitioned by dealership; a cache (section 6) is available as a later step.
 - Hot dealership contention is bounded because constraints are per resource.
 - Notifications: publish `AppointmentConfirmed` through a **transactional outbox** to a broker *(documented extension, not baseline)*.
 
-## 10. Approved differentiators
+## 10. Differentiators: what was planned and what was done
 
-1. Database-enforced invariants for bay, technician **and vehicle**, proven by a concurrency test that fires N parallel bookings and then asserts, directly in the database, that no overlapping confirmed intervals exist.
-2. `Idempotency-Key` stored durably in PostgreSQL.
-3. Redis availability cache **with a k6 benchmark with and without it**; the cache stays only if the measured numbers justify it.
-4. Architecture tests (ArchUnit) enforcing the 3-layer and module rules.
-5. Mutation testing (PIT) on the core scheduling logic.
-6. Prometheus and Grafana in Docker Compose.
-7. CI with GitHub Actions (build, tests, coverage).
+| # | Idea | Status |
+|---|---|---|
+| 1 | Invariants enforced by the database, proven by a concurrency test that asserts the database state | **done** (`DatabaseInvariantsIT`, `BookingConcurrencyIT`) |
+| 2 | Durable `Idempotency-Key` in PostgreSQL | **done** |
+| 3 | Redis availability cache with a k6 benchmark | **not done**: Redis was dropped (section 6) |
+| 4 | Architecture tests (ArchUnit) | **not done**: the layer rules are kept by package structure and review |
+| 5 | Mutation testing with PIT | **not done as a tool**; 9 deliberate mutations were applied by hand and all were caught |
+| 6 | Prometheus and Grafana in Docker Compose | **partly**: metrics are exposed for Prometheus; no Grafana |
+| 7 | CI with GitHub Actions | **done**: unit tests, build, component tests, image |
 
-Documented as future work only (not implemented): transactional outbox with an `AppointmentConfirmed` event, and a tentative booking "hold".
+Added along the way: a per-day advisory lock found by measuring (D18), a test that fixes the number of SQL statements per request (no N+1), a guard against time-zone bugs (tests run in `Pacific/Auckland`), and an OpenAPI contract test that keeps `docs/openapi.yaml` true.
 
 ## 10b. Deployment shape
 
-A **modular monolith**: one deployable, modules `catalog`, `scheduling`, `customer`, each with controller/service/repository. See decision D14 in `02-technology-decisions.md`.
+A **modular monolith**: one deployable service and one database. See decision D14 in `02-technology-decisions.md`.
 
 ## 11. How GenAI was used in the design phase
 
-*To be completed from the real working log at the end, not written in advance.* It will describe: the prompts used to challenge this design, what the AI proposed, what I rejected and why (for example the initial "check availability then insert" approach, which has a race condition), and how the final design was verified.
+I used Claude Code (Anthropic's AI coding agent) throughout. In the design phase I used it more as a critic and a drafter than as an author: I set the goals and constraints and it proposed, challenged and wrote things down, and I decided. The README has the full AI collaboration narrative; this is the design-phase part.
+
+**How it went**
+1. **Constraints first, from me.** Scenario A, backend only, Java and Spring, a controller-service-repository structure, PostgreSQL, and a modular monolith rather than microservices (decision D14).
+2. **Requirements and assumptions.** I asked the AI to restate the brief, list the ambiguities and propose explicit assumptions. It produced 14 (A1 to A14, `00-requirements-and-scenario-choice.md`), which I reviewed and accepted.
+3. **The AI pushed back on two of my ideas** rather than simply agreeing:
+   - I proposed Redis (with a short TTL) for the real-time availability check. It explained that a cache can be stale, evicted or down, so only the database may decide a booking. Measurement later showed the endpoint needs 7 statements, and I dropped the cache entirely (section 6).
+   - I proposed optimistic locking with `@Version` to stop double booking. It explained that booking inserts a new row, so two concurrent bookings never touch the same version; the design uses PostgreSQL exclusion constraints, and `@Version` is kept for status changes (section 4).
+4. **Every decision recorded with its alternatives and costs** (`02-technology-decisions.md`), so I could defend each one, and I asked "why" until I could.
+5. **Design reviewed in steps**: database, then API contract, then one endpoint at a time; I approved each step before the next began. My own changes at review time included: the error for someone else's vehicle became `403` instead of `422`, and I asked for a written justification of virtual threads versus a thread pool and for a central `GlobalExceptionHandler` to be added to the design.
+
+**What I rejected or changed from its proposals:** "check availability, then insert" (a race condition); RFC 7807 problem details, replaced by one `ApiResponse` envelope I preferred; `JdbcClient` for reads, replaced by JPA entities (also my preference); microservices.
+
+**Where the design was wrong and evidence corrected it**
+- The first version relied on the exclusion constraints alone. A concurrency test showed correct results but about 38 s for a race of 12 requests, because concurrent inserts deadlock and PostgreSQL resolves each deadlock only after one second. The design gained an advisory lock per dealership and day (section 4, D18).
+- The design first stored a copy of the response for idempotent replays; implementing it showed that a reference to the appointment is simpler (migration V3).
+- A note claimed that two queries see "one consistent snapshot", which is false under PostgreSQL's default isolation; it was corrected.
+
+**How the design was verified:** each claim became a test: the invariants and the race tests, idempotency against a real database, the number of SQL statements, time zones, and the API contract.
+
