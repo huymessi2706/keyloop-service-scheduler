@@ -27,7 +27,10 @@ import lombok.RequiredArgsConstructor;
  * Use case: which start times could this service be booked at? The answer is advisory; booking re-validates
  * against the database constraints (docs/01-system-design.md section 4).
  *
- * <p>Read-only transaction: both appointment queries see one consistent snapshot.
+ * <p>Read-only transaction: no accidental writes, and one connection for all the reads. PostgreSQL's default
+ * isolation (READ COMMITTED) gives <em>each statement</em> its own snapshot, so a booking that commits between the two
+ * appointment queries can be seen by the second but not the first. That is harmless for an advisory answer, and
+ * booking re-checks everything anyway.
  */
 @RequiredArgsConstructor(access = AccessLevel.PACKAGE)
 @Service
