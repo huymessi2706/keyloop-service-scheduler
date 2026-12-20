@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.micrometer.metrics.test.autoconfigure.AutoConfigureMetrics;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
@@ -37,6 +38,7 @@ import com.keyloop.scheduler.support.TestClockConfig;
  */
 @SpringBootTest
 @AutoConfigureMockMvc
+@AutoConfigureMetrics            // Spring Boot switches metrics export off in tests unless asked
 @Import({TestcontainersConfiguration.class, TestClockConfig.class})
 class AppointmentApiIT {
 
@@ -399,6 +401,27 @@ class AppointmentApiIT {
                 .andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"))
                 .andExpect(jsonPath("$.error.errors", hasSize(4)));
         assertThat(db.count("SELECT count(*) FROM idempotency_key")).isZero();
+    }
+
+    // ------------------------------------------------------------------ observability
+
+    @Test
+    void bookingsAndTheirOutcomesAppearInThePrometheusEndpoint() throws Exception {
+        book("key-1", HONDA, monday("09:00")).andExpect(status().isCreated());
+        book("key-1", HONDA, monday("09:00")).andExpect(status().isCreated());                     // a replay
+        book("key-2", HONDA, "2031-03-02T09:00:00+07:00").andExpect(status().isUnprocessableEntity());
+
+        String metrics = mvc.perform(get("/actuator/prometheus").accept(MediaType.TEXT_PLAIN))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+
+        assertThat(metrics)
+                .contains("scheduler_bookings_total{")
+                .containsPattern("scheduler_bookings_total\\{[^}]*outcome=\"created\"[^}]*\\} [1-9]")
+                .containsPattern("scheduler_bookings_total\\{[^}]*outcome=\"replayed\"[^}]*\\} [1-9]")
+                .containsPattern("scheduler_bookings_total\\{[^}]*outcome=\"invalid_booking_request\"[^}]*\\} [1-9]")
+                .contains("scheduler_booking_duration_seconds_count")
+                .as("metrics that come for free from Spring Boot").contains("http_server_requests_seconds_count")
+                .contains("hikaricp_connections_active");
     }
 
     // ------------------------------------------------------------------ the invariants

@@ -66,12 +66,14 @@ class BookingServiceTest {
     @Mock BookingTransaction transaction;
     @Mock AppointmentService appointments;
 
+    private final io.micrometer.core.instrument.simple.SimpleMeterRegistry meters =
+            new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
     private BookingService service;
     private final UUID appointmentId = UUID.randomUUID();
 
     @BeforeEach
     void setUp() {
-        service = new BookingService(customers, idempotency, planner, transaction, appointments);
+        service = new BookingService(customers, idempotency, planner, transaction, appointments, meters);
     }
 
     private static AppointmentDetails details(UUID id) {
@@ -314,5 +316,84 @@ class BookingServiceTest {
 
         assertThatThrownBy(() -> service.book(KEY, COMMAND)).isSameAs(original)
                 .satisfies(e -> assertThat(e.getSuppressed()).hasSize(1));
+    }
+
+    // ------------------------------------------------------------------ metrics
+
+    private double bookings(String outcome) {
+        var counter = meters.find("scheduler.bookings").tag("outcome", outcome).counter();
+        return counter == null ? 0 : counter.count();
+    }
+
+    private double conflicts(String kind) {
+        var counter = meters.find("scheduler.booking.conflicts").tag("kind", kind).counter();
+        return counter == null ? 0 : counter.count();
+    }
+
+    @Test
+    void aSuccessfulBookingIsCountedAndTimedAsCreated() {
+        givenClaimSucceeds();
+        givenPlan(List.of(1L), List.of(10L));
+        when(transaction.reserve(COMMAND, KEY, TIMING, 1, 10)).thenReturn(appointmentId);
+        when(appointments.getDetails(appointmentId)).thenReturn(details(appointmentId));
+
+        service.book(KEY, COMMAND);
+
+        assertThat(bookings("created")).isEqualTo(1);
+        assertThat(meters.find("scheduler.booking.duration").tag("outcome", "created").timer().count()).isEqualTo(1);
+    }
+
+    @Test
+    void aReplayedSuccessAndAReplayedFailureAreBothCountedAsReplayed() {
+        when(idempotency.begin(10, KEY, COMMAND.requestHash())).thenReturn(new IdempotencyDecision.ReplaySuccess(appointmentId))
+                .thenReturn(new IdempotencyDecision.ReplayFailure(ErrorCode.SLOT_UNAVAILABLE, "taken"));
+        when(appointments.getDetails(appointmentId)).thenReturn(details(appointmentId));
+
+        service.book(KEY, COMMAND);
+        assertThatThrownBy(() -> service.book(KEY, COMMAND)).isInstanceOf(ReplayedFailureException.class);
+
+        assertThat(bookings("replayed")).isEqualTo(2);
+        assertThat(bookings("slot_unavailable")).as("a replay is not a new conflict").isZero();
+    }
+
+    @Test
+    void everyKnownFailureIsCountedUnderItsErrorCode() {
+        givenClaimSucceeds();
+        when(planner.plan(COMMAND)).thenThrow(new SlotUnavailableException("none free"))
+                .thenThrow(new InvalidBookingRequestException("closed"))
+                .thenThrow(new ResourceNotFoundException("Dealership", 1));
+
+        for (int i = 0; i < 3; i++) {
+            assertThatThrownBy(() -> service.book(KEY, COMMAND)).isInstanceOf(RuntimeException.class);
+        }
+
+        assertThat(bookings("slot_unavailable")).isEqualTo(1);
+        assertThat(bookings("invalid_booking_request")).isEqualTo(1);
+        assertThat(bookings("resource_not_found")).isEqualTo(1);
+    }
+
+    @Test
+    void anUnexpectedErrorIsCountedAsErrorAndStillThrown() {
+        givenClaimSucceeds();
+        when(planner.plan(COMMAND)).thenThrow(new IllegalStateException("boom"));
+
+        assertThatThrownBy(() -> service.book(KEY, COMMAND)).isInstanceOf(IllegalStateException.class);
+
+        assertThat(bookings("error")).isEqualTo(1);
+    }
+
+    @Test
+    void everyLostAttemptIsCountedByTheKindOfConflict() {
+        givenClaimSucceeds();
+        givenPlan(List.of(1L, 2L), List.of(10L, 11L));
+        when(transaction.reserve(COMMAND, KEY, TIMING, 1, 10)).thenThrow(exclusionViolation(BookingConflicts.BAY_CONSTRAINT));
+        when(transaction.reserve(COMMAND, KEY, TIMING, 2, 10)).thenThrow(deadlockVictim()).thenReturn(appointmentId);
+        when(appointments.getDetails(appointmentId)).thenReturn(details(appointmentId));
+
+        service.book(KEY, COMMAND);
+
+        assertThat(conflicts("bay")).isEqualTo(1);
+        assertThat(conflicts("transient")).isEqualTo(1);
+        assertThat(conflicts("technician")).isZero();
     }
 }

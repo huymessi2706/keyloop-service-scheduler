@@ -2,11 +2,14 @@ package com.keyloop.scheduler.service;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import org.springframework.stereotype.Service;
 
 import com.keyloop.scheduler.exception.ReplayedFailureException;
@@ -46,8 +49,32 @@ public class BookingService {
     private final BookingPlanner planner;
     private final BookingTransaction transaction;
     private final AppointmentService appointments;
+    private final MeterRegistry meters;
 
+    /**
+     * Books an appointment and records what happened as metrics: a counter and a timer both tagged with the
+     * {@code outcome} (created, replayed, or the error code in lower case such as slot_unavailable).
+     */
     public BookingResult book(String idempotencyKey, BookingCommand command) {
+        Timer.Sample sample = Timer.start(meters);
+        String outcome = "error";
+        try {
+            BookingResult result = process(idempotencyKey, command);
+            outcome = result.replayed() ? "replayed" : "created";
+            return result;
+        } catch (ReplayedFailureException replay) {
+            outcome = "replayed";
+            throw replay;
+        } catch (SchedulerException known) {
+            outcome = known.getErrorCode().name().toLowerCase(Locale.ROOT);
+            throw known;
+        } finally {
+            meters.counter("scheduler.bookings", "outcome", outcome).increment();
+            sample.stop(meters.timer("scheduler.booking.duration", "outcome", outcome));
+        }
+    }
+
+    private BookingResult process(String idempotencyKey, BookingCommand command) {
         customers.requireOwnedVehicle(command.customerId(), command.vehicleId());              // 404 / 403
 
         IdempotencyDecision decision = idempotency.begin(command.customerId(), idempotencyKey, command.requestHash());
@@ -90,6 +117,8 @@ public class BookingService {
             } catch (RuntimeException e) {
                 BookingConflicts.Kind kind = BookingConflicts.classify(e);
                 log.info("Booking attempt {} (bay {}, technician {}) lost: {}", attempt, bay, technician, kind);
+                // how often, and how, concurrent requests collide: the first thing to look at under load
+                meters.counter("scheduler.booking.conflicts", "kind", kind.name().toLowerCase(Locale.ROOT)).increment();
                 switch (kind) {
                     case BAY -> bays.remove(Long.valueOf(bay));
                     case TECHNICIAN -> technicians.remove(Long.valueOf(technician));
