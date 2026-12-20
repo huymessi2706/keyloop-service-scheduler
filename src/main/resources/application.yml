@@ -17,11 +17,6 @@ spring:
       ddl-auto: validate                      # schema is owned by Flyway (D7)
   flyway:
     enabled: true
-  data:
-    redis:
-      host: ${REDIS_HOST:localhost}
-      port: ${REDIS_PORT:6379}
-      timeout: 200ms
 
 logging:
   pattern:
