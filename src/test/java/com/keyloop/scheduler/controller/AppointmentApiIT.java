@@ -144,6 +144,48 @@ class AppointmentApiIT {
                 .andExpect(jsonPath("$.data.slots[*].startAt").value(hasItem(monday("10:30"))));   // free again when work ends
     }
 
+    // ------------------------------------------------------------------ reading it back (GET /appointments/{id})
+
+    @Test
+    void theLocationOfABookingLeadsToTheSameAppointment() throws Exception {
+        var created = book("key-1", HONDA, monday("09:00")).andExpect(status().isCreated()).andReturn().getResponse();
+        String createdBody = created.getContentAsString();
+
+        mvc.perform(get(created.getHeader("Location")))
+                .andExpect(status().isOk())
+                .andExpect(header().string("ETag", "\"0\""))
+                .andExpect(jsonPath("$.data.id").value((String) com.jayway.jsonpath.JsonPath.read(createdBody, "$.data.id")))
+                .andExpect(jsonPath("$.data.status").value("CONFIRMED"))
+                .andExpect(jsonPath("$.data.vehicle.vin").value(HONDA))
+                .andExpect(jsonPath("$.data.serviceBay.name").value(
+                        (String) com.jayway.jsonpath.JsonPath.read(createdBody, "$.data.serviceBay.name")))
+                .andExpect(jsonPath("$.data.startAt").value(monday("09:00")))
+                .andExpect(jsonPath("$.data.endAt").value(monday("10:30")));
+    }
+
+    @Test
+    void aCancelledAppointmentCanStillBeReadAndShowsItsStatusAndVersion() throws Exception {
+        book("key-1", HONDA, monday("09:00")).andExpect(status().isCreated());
+        UUID id = jdbc.sql("SELECT id FROM appointment").query(UUID.class).single();
+        jdbc.sql("UPDATE appointment SET status = 'CANCELLED', version = 3").update();
+
+        mvc.perform(get("/api/v1/appointments/" + id))
+                .andExpect(status().isOk())
+                .andExpect(header().string("ETag", "\"3\""))
+                .andExpect(jsonPath("$.data.status").value("CANCELLED"))
+                .andExpect(jsonPath("$.data.version").value(3));
+    }
+
+    @Test
+    void anUnknownAppointmentIs404AndAMalformedIdIs400() throws Exception {
+        mvc.perform(get("/api/v1/appointments/" + UUID.randomUUID()))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("RESOURCE_NOT_FOUND"));
+        mvc.perform(get("/api/v1/appointments/123"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("INVALID_PARAMETER"));
+    }
+
     // ------------------------------------------------------------------ assignment policy
 
     @Test

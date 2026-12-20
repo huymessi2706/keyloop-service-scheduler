@@ -165,7 +165,7 @@ Books an appointment. The system assigns a bay and a technician (A1, A14).
 
 **Processing summary** (details: `01-system-design.md` sections 3.2 and 4): check the customer exists and owns the vehicle (`404`/`403`) → claim the idempotency key (a retry of a finished request ends here) → validate the time rules and find free candidates (`404`/`409`/`422`) → loop over free (bay, technician) pairs ordered by policy A14, **one short transaction per attempt** that first takes a per-dealership-day advisory lock, inserts the appointment and completes the key → the database exclusion constraints reject any overlap, and the loop moves to the next candidate → respond. (Invalidating the availability cache arrives with the caching step.)
 
-The `Location` header points at `GET /api/v1/appointments/{id}`, which is implemented in the next step.
+The `Location` header points at `GET /api/v1/appointments/{id}` (section 5).
 
 **Errors**
 
@@ -188,7 +188,7 @@ curl -X POST http://localhost:8080/api/v1/appointments -H "Content-Type: applica
 
 ## 5. `GET /api/v1/appointments/{id}`
 
-- **200** with the same body as above and an `ETag` equal to the `version`.
+- **200** with the same body as above and an `ETag` equal to the `version` (conditional requests with `If-None-Match` and `304` are not implemented).
 - **404** `RESOURCE_NOT_FOUND` for an unknown id; **400** `INVALID_PARAMETER` for a malformed UUID.
 - Reads are always served from PostgreSQL (no cache): a user who just booked must see the record.
 

@@ -10,6 +10,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -40,6 +41,7 @@ import com.keyloop.scheduler.model.AppointmentDetails;
 import com.keyloop.scheduler.model.AppointmentStatus;
 import com.keyloop.scheduler.model.BookingCommand;
 import com.keyloop.scheduler.model.BookingResult;
+import com.keyloop.scheduler.service.AppointmentService;
 import com.keyloop.scheduler.service.BookingService;
 
 /** The HTTP contract of POST /api/v1/appointments and every error the endpoint can produce. */
@@ -56,6 +58,7 @@ class AppointmentControllerTest {
 
     @Autowired MockMvc mvc;
     @MockitoBean BookingService booking;
+    @MockitoBean AppointmentService appointments;
 
     private static AppointmentDetails details() {
         return new AppointmentDetails(ID, AppointmentStatus.CONFIRMED, 0,
@@ -287,5 +290,42 @@ class AppointmentControllerTest {
 
         send(KEY, BODY).andExpect(header().doesNotExist("Location"));
         verify(booking, never()).book(eq("other"), any());
+    }
+
+    // ------------------------------------------------------------------ GET /api/v1/appointments/{id}
+
+    @Test
+    void anExistingAppointmentIs200WithItsVersionAsTheETag() throws Exception {
+        when(appointments.getDetails(ID)).thenReturn(details());
+
+        mvc.perform(get(URL + "/" + ID))
+                .andExpect(status().isOk())
+                .andExpect(header().string("ETag", "\"0\""))
+                .andExpect(header().string("Cache-Control", containsString("no-store")))
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.id").value(ID.toString()))
+                .andExpect(jsonPath("$.data.status").value("CONFIRMED"))
+                .andExpect(jsonPath("$.data.technician.fullName").value("Tran Van B"))
+                .andExpect(jsonPath("$.data.startAt").value("2031-03-03T09:00:00+07:00"))
+                .andExpect(jsonPath("$.meta.correlationId").exists());
+    }
+
+    @Test
+    void anUnknownAppointmentIs404() throws Exception {
+        when(appointments.getDetails(ID)).thenThrow(new ResourceNotFoundException("Appointment", ID));
+
+        mvc.perform(get(URL + "/" + ID))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("RESOURCE_NOT_FOUND"))
+                .andExpect(jsonPath("$.error.detail").value("Appointment " + ID + " was not found"));
+    }
+
+    @Test
+    void anIdThatIsNotAUuidIs400NamingTheParameter() throws Exception {
+        mvc.perform(get(URL + "/not-a-uuid"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("INVALID_PARAMETER"))
+                .andExpect(jsonPath("$.error.errors[*].field").value(hasItem("id")));
+        verifyNoInteractions(appointments);
     }
 }

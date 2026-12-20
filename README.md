@@ -9,7 +9,7 @@ It books a **service bay** and a **qualified technician** for a vehicle, and gua
 |---|---|
 | `GET /api/v1/availability` | implemented |
 | `POST /api/v1/appointments` | implemented |
-| `GET /api/v1/appointments/{id}` | planned |
+| `GET /api/v1/appointments/{id}` | implemented |
 | `POST /api/v1/appointments/{id}/cancel` | planned |
 
 ## Documentation
