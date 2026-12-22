@@ -19,7 +19,7 @@ import lombok.NoArgsConstructor;
 /**
  * A booked appointment. Associations are kept as plain ids on purpose: the database enforces the integrity
  * (composite foreign keys and exclusion constraints, see docs/03), and the booking flow never needs the related
- * rows loaded. Read-only for now; creation arrives with POST /appointments.
+ * rows loaded.
  */
 @Data
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
@@ -63,6 +63,32 @@ public class AppointmentEntity {
 
     /** Optimistic lock for status changes (two concurrent cancels). It is not what prevents double booking. */
     @Version
-    @Column(nullable = false)
-    private long version;
+    private Long version;
+
+    @Column(name = "created_at", nullable = false)
+    private Instant createdAt;
+
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
+
+    /** A new confirmed appointment. The version is left null so that Spring Data persists instead of merging. */
+    public static AppointmentEntity confirmed(UUID id, long customerId, long vehicleId, long dealershipId,
+                                              long serviceTypeId, long serviceBayId, long technicianId,
+                                              Instant startAt, Instant endAt, Instant bayReleaseAt, Instant now) {
+        AppointmentEntity entity = new AppointmentEntity();
+        entity.id = id;
+        entity.customerId = customerId;
+        entity.vehicleId = vehicleId;
+        entity.dealershipId = dealershipId;
+        entity.serviceTypeId = serviceTypeId;
+        entity.serviceBayId = serviceBayId;
+        entity.technicianId = technicianId;
+        entity.startAt = startAt;
+        entity.endAt = endAt;
+        entity.bayReleaseAt = bayReleaseAt;
+        entity.status = AppointmentStatus.CONFIRMED;
+        entity.createdAt = now;
+        entity.updatedAt = now;
+        return entity;
+    }
 }

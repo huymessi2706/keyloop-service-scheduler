@@ -1,0 +1,456 @@
+openapi: 3.1.0
+info:
+  description: |
+    Books a service bay and a qualified technician for a vehicle, and never double books.
+
+    * Every response is an `ApiResponse` envelope: `success`, then `data` or `error`, and `meta`.
+    * Times carry an offset. Dates are the dealership's local date.
+    * `POST /appointments` needs an `Idempotency-Key`; repeating the same request is safe.
+  title: Keyloop Service Scheduler API
+  version: v1
+servers:
+- description: Local
+  url: http://localhost:8080
+tags:
+- description: Which start times a service can be booked at
+  name: Availability
+- description: Book and read service appointments
+  name: Appointments
+paths:
+  /api/v1/appointments:
+    post:
+      description: "Assigns a service bay and a qualified technician (the one with\
+        \ the least work that day) and stores the appointment. PostgreSQL guarantees\
+        \ that a bay, a technician or a vehicle is never booked twice for overlapping\
+        \ times, however many requests arrive at once. Repeating a request with the\
+        \ same Idempotency-Key returns the same appointment instead of booking again."
+      operationId: bookAppointment
+      parameters:
+      - description: Identifies this booking so a retry is safe. Use a new value (for
+          example a UUID) for each new booking and the same value when retrying
+        example: 3f1b8f0e-9a53-4a52-9f3f-5d9d6f1c2b11
+        in: header
+        name: Idempotency-Key
+        required: true
+        schema:
+          type: string
+          maxLength: 128
+          minLength: 0
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAppointmentRequest"
+        required: true
+      responses:
+        "201":
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/ApiResponseAppointmentResponse"
+          description: Booked
+          headers:
+            Idempotent-Replayed:
+              description: true when this is the answer to an earlier identical request
+              style: simple
+            Location:
+              description: Where to read the appointment
+              style: simple
+        "400":
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+          description: "Missing Idempotency-Key, malformed JSON (for example a start\
+            \ time without an offset) or invalid fields"
+        "403":
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+          description: The vehicle belongs to another customer
+        "404":
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+          description: "Unknown customer, vehicle, dealership or service type"
+        "409":
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+          description: "No bay or qualified technician is left (SLOT_UNAVAILABLE),\
+            \ the vehicle is already booked then (VEHICLE_ALREADY_BOOKED), or the\
+            \ same key is still being processed (REQUEST_IN_PROGRESS)"
+        "422":
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+          description: "A booking rule is broken (past, closed day, not on a 15-minute\
+            \ boundary, outside working hours, beyond 90 days), the dealership cannot\
+            \ perform the service, or the key was used for a different request"
+      summary: Book an appointment
+      tags:
+      - Appointments
+  /api/v1/appointments/{id}:
+    get:
+      description: Returns the appointment whatever its status. The ETag header is
+        the appointment's version.
+      operationId: getAppointment
+      parameters:
+      - description: The appointment id returned when it was booked
+        example: 8febd26d-6bbd-4561-96ea-f200a1a1a627
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        "200":
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/ApiResponseAppointmentResponse"
+          description: The appointment
+          headers:
+            ETag:
+              description: The appointment's version
+              style: simple
+        "400":
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+          description: The id is not a UUID
+        "404":
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+          description: No such appointment
+      summary: Read an appointment
+      tags:
+      - Appointments
+  /api/v1/availability:
+    get:
+      description: "A start time is listed when a bay of the right type and a qualified\
+        \ technician are free for the whole appointment, the bay buffer fits before\
+        \ closing time, and (with vehicleId) the vehicle is free. The answer is advisory:\
+        \ booking checks again, because someone else may take the slot in between."
+      operationId: getAvailability
+      parameters:
+      - description: The dealership
+        example: 1
+        in: query
+        name: dealershipId
+        required: true
+        schema:
+          type: integer
+          format: int64
+          description: The dealership
+          example: 1
+          exclusiveMinimum: 0
+      - description: "The service to book (it fixes the duration, the bay buffer and\
+          \ the bay type)"
+        example: 2
+        in: query
+        name: serviceTypeId
+        required: true
+        schema:
+          type: integer
+          format: int64
+          description: "The service to book (it fixes the duration, the bay buffer\
+            \ and the bay type)"
+          example: 2
+          exclusiveMinimum: 0
+      - description: "The day, as a date in the dealership's own time zone"
+        example: 2026-12-21
+        in: query
+        name: date
+        required: true
+        schema:
+          type: string
+          format: date
+          description: "The day, as a date in the dealership's own time zone"
+          example: 2026-12-21
+      - description: "Optional. When given, start times where this vehicle already\
+          \ has an appointment are left out"
+        example: 25
+        in: query
+        name: vehicleId
+        required: false
+        schema:
+          type: integer
+          format: int64
+          description: "Optional. When given, start times where this vehicle already\
+            \ has an appointment are left out"
+          example: 25
+          exclusiveMinimum: 0
+      responses:
+        "200":
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/ApiResponseAvailabilityResponse"
+          description: The bookable start times; the list is empty when nothing is
+            free or the dealership is closed that day
+        "400":
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+          description: A parameter is missing or malformed
+        "404":
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+          description: "Unknown dealership, service type or vehicle"
+        "422":
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+          description: "The date is in the past or more than 90 days ahead, or the\
+            \ dealership can never perform this service"
+      summary: List the bookable start times
+      tags:
+      - Availability
+components:
+  schemas:
+    ApiError:
+      type: object
+      properties:
+        code:
+          type: string
+        detail:
+          type: string
+        errors:
+          type: array
+          items:
+            $ref: "#/components/schemas/FieldIssue"
+        path:
+          type: string
+        title:
+          type: string
+    ApiMeta:
+      type: object
+      properties:
+        correlationId:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+    ApiResponse:
+      type: object
+      properties:
+        data: {}
+        error:
+          $ref: "#/components/schemas/ApiError"
+        meta:
+          $ref: "#/components/schemas/ApiMeta"
+        success:
+          type: boolean
+    ApiResponseAppointmentResponse:
+      type: object
+      properties:
+        data:
+          $ref: "#/components/schemas/AppointmentResponse"
+        error:
+          $ref: "#/components/schemas/ApiError"
+        meta:
+          $ref: "#/components/schemas/ApiMeta"
+        success:
+          type: boolean
+    ApiResponseAvailabilityResponse:
+      type: object
+      properties:
+        data:
+          $ref: "#/components/schemas/AvailabilityResponse"
+        error:
+          $ref: "#/components/schemas/ApiError"
+        meta:
+          $ref: "#/components/schemas/ApiMeta"
+        success:
+          type: boolean
+    AppointmentResponse:
+      type: object
+      properties:
+        createdAt:
+          type: string
+          format: date-time
+        customer:
+          $ref: "#/components/schemas/CustomerRef"
+        dealership:
+          $ref: "#/components/schemas/DealershipRef"
+        endAt:
+          type: string
+          format: date-time
+        id:
+          type: string
+          format: uuid
+        serviceBay:
+          $ref: "#/components/schemas/BayRef"
+        serviceType:
+          $ref: "#/components/schemas/ServiceTypeRef"
+        startAt:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum:
+          - CONFIRMED
+          - CANCELLED
+        technician:
+          $ref: "#/components/schemas/TechnicianRef"
+        vehicle:
+          $ref: "#/components/schemas/VehicleRef"
+        version:
+          type: integer
+          format: int64
+    AvailabilityResponse:
+      type: object
+      properties:
+        bufferMinutes:
+          type: integer
+          format: int32
+        date:
+          type: string
+          format: date
+        dealershipId:
+          type: integer
+          format: int64
+        durationMinutes:
+          type: integer
+          format: int32
+        serviceTypeId:
+          type: integer
+          format: int64
+        slotGranularityMinutes:
+          type: integer
+          format: int32
+        slots:
+          type: array
+          items:
+            $ref: "#/components/schemas/SlotResponse"
+        timeZone:
+          type: string
+    BayRef:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+    CreateAppointmentRequest:
+      type: object
+      properties:
+        customerId:
+          type: integer
+          format: int64
+          description: The customer booking (treated as the caller's identity until
+            authentication exists)
+          example: 1
+          exclusiveMinimum: 0
+        dealershipId:
+          type: integer
+          format: int64
+          description: The dealership
+          example: 1
+          exclusiveMinimum: 0
+        serviceTypeId:
+          type: integer
+          format: int64
+          description: The service to book
+          example: 2
+          exclusiveMinimum: 0
+        startAt:
+          type: string
+          format: date-time
+          description: "When the service starts. Must include an offset, be on a 15-minute\
+            \ boundary of the dealership's local time, and the whole appointment (with\
+            \ the bay buffer) must fit in the working hours"
+          example: 2026-12-21T09:00:00+07:00
+        vehicleId:
+          type: integer
+          format: int64
+          description: The vehicle to service; it must belong to the customer
+          example: 2
+          exclusiveMinimum: 0
+      required:
+      - customerId
+      - dealershipId
+      - serviceTypeId
+      - startAt
+      - vehicleId
+    CustomerRef:
+      type: object
+      properties:
+        fullName:
+          type: string
+        id:
+          type: integer
+          format: int64
+    DealershipRef:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        timeZone:
+          type: string
+    FieldIssue:
+      type: object
+      properties:
+        field:
+          type: string
+        message:
+          type: string
+    ServiceTypeRef:
+      type: object
+      properties:
+        code:
+          type: string
+        durationMinutes:
+          type: integer
+          format: int32
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+    SlotResponse:
+      type: object
+      properties:
+        endAt:
+          type: string
+          format: date-time
+        startAt:
+          type: string
+          format: date-time
+    TechnicianRef:
+      type: object
+      properties:
+        fullName:
+          type: string
+        id:
+          type: integer
+          format: int64
+    VehicleRef:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        make:
+          type: string
+        model:
+          type: string
+        vin:
+          type: string

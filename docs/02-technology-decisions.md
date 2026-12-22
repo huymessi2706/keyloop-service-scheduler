@@ -7,23 +7,24 @@
 - [D2 – Architecture: classic 3 layers (controller → service → repository)](#d2--architecture-classic-3-layers-controller--service--repository)
 - [D3 – Primary store: PostgreSQL](#d3--primary-store-postgresql)
 - [D4 – How to prevent double booking](#d4--how-to-prevent-double-booking)
-- [D5 – Cache: Redis (availability reads only)](#d5--cache-redis-availability-reads-only)
+- [D5 – Cache: none in this version (Redis was considered)](#d5--cache-none-in-this-version-redis-was-considered)
 - [D6 – Data access: ORM (Spring Data JPA / Hibernate) for persistence, records for models and responses](#d6--data-access-orm-spring-data-jpa--hibernate-for-persistence-records-for-models-and-responses)
 - [D7 – Schema migrations: Flyway](#d7--schema-migrations-flyway)
 - [D8 – API style: REST + OpenAPI (springdoc)](#d8--api-style-rest--openapi-springdoc)
 - [D9 – Testing: JUnit 5, Mockito, Testcontainers (real PostgreSQL)](#d9--testing-junit-5-mockito-testcontainers-real-postgresql)
 - [D10 – Concurrency model: virtual threads for request handling (Java 21)](#d10--concurrency-model-virtual-threads-for-request-handling-java-21)
-- [D11 – Idempotency store: PostgreSQL table](#d11--idempotency-store-postgresql-table)
-- [D12 – Observability: Micrometer + OpenTelemetry + structured logs](#d12--observability-micrometer--opentelemetry--structured-logs)
-- [D13 – Packaging and runtime: Docker Compose](#d13--packaging-and-runtime-docker-compose)
+- [D11 – Idempotency: a PostgreSQL table, claimed with one atomic statement](#d11--idempotency-a-postgresql-table-claimed-with-one-atomic-statement)
+- [D12 – Observability: correlation-id logs and Micrometer metrics (Prometheus)](#d12--observability-correlation-id-logs-and-micrometer-metrics-prometheus)
+- [D13 – Packaging and runtime: Docker Compose for the database, a container image for the service](#d13--packaging-and-runtime-docker-compose-for-the-database-a-container-image-for-the-service)
 - [D14 – Deployment shape: modular monolith (not microservices)](#d14--deployment-shape-modular-monolith-not-microservices)
 - [D15 – Error handling and response envelope: ApiResponse<T> + one @RestControllerAdvice](#d15--error-handling-and-response-envelope-apiresponset--one-restcontrolleradvice)
 - [D17 – Lombok for constructors and entity accessors](#d17--lombok-for-constructors-and-entity-accessors)
+- [D18 – Serialising same-day bookings with a PostgreSQL advisory lock](#d18--serialising-same-day-bookings-with-a-postgresql-advisory-lock)
 <!-- /toc -->
 
 Each decision lists the chosen option, the alternatives I considered, why I chose it, what it costs me, and when I would revisit it.
 
-Status: **draft for review**.
+Status: **final for submission**. Each decision says what was chosen, what was rejected and what it costs; where a decision changed during the work, the entry says so.
 
 ## D1 – Language and framework: Java 21 + Spring Boot 3
 
@@ -56,16 +57,16 @@ Status: **draft for review**.
 | D. `SERIALIZABLE` isolation + retry | Strongest generic guarantee | Retries needed everywhere, more overhead and false-positive failures |
 | E. Application check, then insert | Easy | **Race condition**; not acceptable |
 
-- **Decision:** A for correctness, plus a bounded retry over candidate pairs in the service. `@Version` is used for status changes (cancel). B/C/D are documented alternatives.
+- **Decision:** A for correctness, plus a bounded retry over candidate pairs in the service and a per-day advisory lock that stops concurrent bookings deadlocking (D18). `@Version` is used for status changes (cancel). B/C/D are documented alternatives.
 - **Trade-off accepted:** tied to PostgreSQL. I consider that acceptable because correctness of a hard invariant is worth more than portability here.
 
-## D5 – Cache: Redis (availability reads only)
+## D5 – Cache: none in this version (Redis was considered)
 
-- **Alternatives:** no cache, in-process cache (Caffeine), Memcached, materialised views.
-- **Why:** the availability endpoint is read-heavy and expensive to compute. Redis is shared across instances (an in-process cache would give each instance a different view), supports TTL and atomic operations, and lets invalidation be explicit.
-- **Why Redis is *not* the source of truth:** a cache can be stale, evicted or down. Using it to *decide* a booking would reintroduce the race condition. It is advisory only; the booking path re-validates in PostgreSQL.
-- **Trade-offs:** extra infrastructure and failure mode, eventual consistency (a slot may be shown free for up to the TTL), invalidation complexity.
-- **Revisit when:** measurements show PostgreSQL already meets the latency target. I will benchmark with and without the cache and keep Redis only if the numbers justify it *(proposed)*.
+- **Decision:** there is no cache. `GET /availability` reads PostgreSQL directly.
+- **Why:** measured, the endpoint needs at most 7 SQL statements and that number does not grow with the data (`AvailabilityQueryBudgetIT`). A cache would add a case this service does not otherwise have (a slot shown as free that was just taken), plus infrastructure and invalidation to get right, for a speed-up nobody has shown to be needed.
+- **If it were needed:** Redis, shared across instances (an in-process cache would give each instance its own view); key `availability:{dealership}:{serviceType}:{date}`; a 30 s TTL; keys deleted after a booking or cancellation; a fall-back to PostgreSQL when Redis is down. It would be strictly advisory: only PostgreSQL may decide a booking, otherwise the race condition returns. Not implemented.
+- **History:** the first plan used Redis. The dependency, configuration and test container existed for a while and were removed because nothing used them.
+- **Revisit when:** load measurements show that reads are the bottleneck.
 
 ## D6 – Data access: ORM (Spring Data JPA / Hibernate) for persistence, records for models and responses
 
@@ -114,7 +115,7 @@ Status: **draft for review**.
 | R. Reactive (WebFlux + R2DBC) | Non-blocking end to end; different programming model. |
 
 **Why V.**
-- This service is **I/O-bound**: almost all request time is waiting on the database and Redis. That is the workload virtual threads are designed for.
+- This service is **I/O-bound**: almost all request time is waiting on the database. That is the workload virtual threads are designed for.
 - With P, the maximum number of in-flight requests equals the pool size, and the pool must be sized and tuned (core/max/queue/rejection policy). Under a burst, requests queue or are rejected. V removes the need to tune a *thread* pool and keeps the simple blocking code that `@Transactional`, JPA and JDBC rely on.
 - R would give similar scalability but forces a rewrite: `@Transactional` semantics, JPA and the exclusion-constraint handling are all easier to reason about in blocking code, and R2DBC support is less mature than JDBC.
 - Enabling it is one property in Spring Boot 3.2+: `spring.threads.virtual.enabled=true`.
@@ -127,26 +128,35 @@ Status: **draft for review**.
 
 **Where I would still use an `ExecutorService`:** bounded background work such as the idempotency-key clean-up job (a `ScheduledExecutorService`), and any CPU-bound task, where the thread count should match the cores.
 
-**Measured, not assumed.** The k6 benchmark (differentiator 3) will include a run with `spring.threads.virtual.enabled=false` (platform pool) versus `true`. If virtual threads do not help at this scale, the README will say so; the flag makes reverting a one-line change.
+**Not benchmarked.** `spring.threads.virtual.enabled` is a one-line switch, so comparing virtual threads with a platform-thread pool under load is easy to do, but this version has not done that comparison. The choice rests on the reasoning above, not on measurements.
 
 - **Revisit when:** a dependency pins threads badly, or end-to-end non-blocking is required.
 
-## D11 – Idempotency store: PostgreSQL table
+## D11 – Idempotency: a PostgreSQL table, claimed with one atomic statement
 
-- **Alternatives:** Redis.
-- **Why:** the idempotency record must be **durable** and ideally written in the same transaction as the appointment. Redis could lose it (eviction, restart) and cannot take part in the database transaction.
-- **Trade-offs:** extra table and clean-up job for expired keys.
+- **Decision:** the `idempotency_key` table in PostgreSQL, keyed by `(customer_id, key)`. A request **claims** its key with `INSERT ... ON CONFLICT DO NOTHING`; the number of rows inserted (1 or 0) says who is first. The outcome is stored **by reference**: a success points at its appointment, a business failure keeps its error code and detail. A successful booking marks its key complete **in the same transaction** as the appointment insert.
+- **Alternatives:** Redis; a unique-constraint insert that is allowed to fail; storing the whole response body.
+- **Why:**
+  - The record must be durable and take part in the booking transaction. Redis could lose it (eviction, restart) and cannot commit atomically with the appointment.
+  - `ON CONFLICT DO NOTHING` needs no exception: a failed insert aborts a PostgreSQL transaction, which would make the "who is first" check itself fragile.
+  - Storing a reference instead of a response copy means no JSON is serialised in the service layer and the data is never duplicated. The price: replaying a success returns the appointment **as it is now** (for example `CANCELLED` if it was cancelled since), not a frozen copy.
+  - Completing the key in the booking transaction means a slow request whose claim was taken over fails its own `complete` and rolls back, so it cannot create a second appointment.
+- **Crash safety:** an unfinished claim older than 30 seconds is presumed abandoned and can be taken over; finished records expire after 24 hours. Validation errors (400, 403, 404, 422) are not stored and give the key back, so a corrected request can reuse it; only the business conflicts (`SLOT_UNAVAILABLE`, `VEHICLE_ALREADY_BOOKED`) are stored and replayed.
+- **Trade-offs:** an extra table and a clean-up of expired rows (not implemented yet; expired rows are replaced when their key is used again); one more write per booking.
 
-## D12 – Observability: Micrometer + OpenTelemetry + structured logs
+## D12 – Observability: correlation-id logs and Micrometer metrics (Prometheus)
 
-- **Alternatives:** vendor agents, plain text logs only.
-- **Why:** vendor-neutral standards; works with Prometheus/Grafana locally through Docker Compose.
-- **Trade-offs:** setup effort; sampling and cardinality need discipline.
+- **Decision:** every request has a correlation id (response header, `meta.correlationId`, every log line). Business metrics (`scheduler.bookings` by outcome, `scheduler.booking.duration`, `scheduler.booking.conflicts` by kind) and the platform metrics that Spring Boot adds (HTTP, connection pool, JVM) are exposed at `/actuator/prometheus`. Liveness and readiness probes are exposed too.
+- **Alternatives:** vendor agents; plain logs only; OpenTelemetry tracing.
+- **Why:** vendor-neutral and no extra infrastructure. The conflict-kind counter shows exactly the contention problem that the advisory lock solves (D18), so the next such problem would be visible in production too. Tag values are a fixed small set, so cardinality stays low.
+- **Not done:** distributed tracing, JSON logs, dashboards and alerts. With one deployable service, traces would add little yet.
+- **Trade-off and security:** the endpoints are open in this demo; production needs a separate management port or authentication.
 
-## D13 – Packaging and runtime: Docker Compose
+## D13 – Packaging and runtime: Docker Compose for the database, a container image for the service
 
+- **Decision:** `docker compose up -d` starts the PostgreSQL the service needs. The service itself runs from Maven, the IDE, or the image that CI publishes (D16).
 - **Alternatives:** manual installs, Kubernetes manifests.
-- **Why:** one command starts PostgreSQL, Redis and the service for reviewers.
+- **Why:** one command for the only dependency, and the same container image that CI tested.
 - **Trade-offs:** not a production deployment descriptor.
 
 ## D14 – Deployment shape: modular monolith (not microservices)
@@ -185,3 +195,17 @@ Status: **draft for review**.
   - *Build tooling:* Lombok runs as an annotation processor, configured explicitly in `maven-compiler-plugin` (so it keeps working on newer JDKs, where implicit processors are being phased out), and excluded from the runnable jar. IDEs need annotation processing enabled.
   - *Coverage:* `lombok.config` sets `lombok.addLombokGeneratedAnnotation = true`, which makes JaCoCo ignore generated code. This is standard practice, but it shrinks the denominator: line coverage went from 89.6% to 98.6% mainly because 75 lines of unused generated getters stopped being counted, not because more code is tested.
 - **Revisit when:** the team prefers no code generation, or entities gain real behaviour that generated `equals`/`setters` would undermine.
+
+## D18 – Serialising same-day bookings with a PostgreSQL advisory lock
+
+- **Problem (measured):** exclusion constraints alone give the right answer but, under contention, concurrent inserts deadlock on each other's uncommitted rows, and each deadlock is resolved only after `deadlock_timeout` (1 s). 12 requests racing for one slot took about 38 s, with 177 of 199 lost attempts being deadlock victims.
+- **Decision:** the booking transaction first takes `pg_advisory_xact_lock(dealershipId * 100000 + localDayNumber)`. Bookings for the same dealership and day wait for each other for a few milliseconds instead of deadlocking; the lock is released automatically at commit or rollback.
+- **Alternatives:**
+  - *Lower `deadlock_timeout`* (database setting): hides the cost rather than removing the deadlocks, and is not under the application's control on a managed database.
+  - *`SELECT ... FOR UPDATE` on the bay and technician rows in id order*: portable, but locks more rows for longer and needs the same care to avoid deadlocks.
+  - *`SERIALIZABLE` isolation with retry*: retries everywhere and more aborts.
+  - *Retry only*: what we had; correct but slow.
+  - *Queue per key (for example a Kafka partition per dealership-day)*: scales further, but adds infrastructure this problem does not need.
+- **Why this one:** it removes the cause (concurrent conflicting inserts) rather than the symptom, costs one statement, and keeps the constraints as the final guard, so a bug in the lock can only cost speed, never correctness.
+- **Trade-offs:** bookings for one dealership and day are serialised (each holds the lock for a very short transaction, so this is far from a bottleneck at the scale of a service department); the key is a hash-like number, and a collision between two different days would only cause an unnecessary wait; the mechanism is PostgreSQL-specific.
+- **Revisit when:** a single dealership-day needs more than a few hundred bookings per second; the lock can then be narrowed to the bay or the technician.

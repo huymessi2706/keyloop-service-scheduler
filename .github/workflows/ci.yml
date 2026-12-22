@@ -64,7 +64,7 @@ jobs:
           path: target/service-scheduler-*.jar
           if-no-files-found: error
 
-  # 3. Component tests: the real application against real PostgreSQL and Redis (Testcontainers).
+  # 3. Component tests: the real application against a real PostgreSQL (Testcontainers).
   component-tests:
     name: 3. Component tests
     needs: build
